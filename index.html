@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<!--
+=====================================================================
+ FAMILY QUIZ TIME — single-file app (Tailwind CDN + Firebase Firestore)
+=====================================================================
+ FIREBASE SETUP (about 3 clicks, ~2 minutes, free):
+  1. Go to https://console.firebase.google.com  ->  "Add project"
+     (name it anything, turn Google Analytics OFF)  ->  Create.
+  2. Left menu: Build -> "Firestore Database" -> "Create database"
+     -> choose a location -> "Start in TEST MODE" -> Enable.
+  3. Click the gear (Project settings) -> General -> "Your apps"
+     -> Web icon </> -> register app (any name, no hosting) ->
+     copy the  firebaseConfig = { ... }  block.
+  Paste that block into this app's "Initial Setup" screen.
+
+ NOTE: Test mode rules expire after 30 days. To keep it working,
+ open Firestore -> Rules and use:
+     rules_version = '2';
+     service cloud.firestore {
+       match /databases/{database}/documents {
+         match /{document=**} { allow read, write: if true; }
+       }
+     }
+ (Fine for a private family tool; anyone who knows your project ID
+ could technically read/write, so don't store anything sensitive.)
+
+ USING ON THE KIDS' TABLETS:
+  Host this file somewhere with a web address (e.g. Netlify Drop,
+  GitHub Pages, Firebase Hosting, Cloudflare Pages). Then in
+  Admin -> Settings -> "Copy device link", open that link once on each
+  tablet; it saves the Firebase config automatically.
+=====================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<title>Family Quiz Time</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<style type="text/tailwindcss">
+  @layer components {
+    .btn{@apply inline-flex items-center justify-center gap-2 rounded-2xl px-5 py-3 font-extrabold transition active:scale-95 disabled:opacity-40 disabled:pointer-events-none select-none}
+    .btn-primary{@apply bg-indigo-600 text-white shadow-md shadow-indigo-200 hover:bg-indigo-700}
+    .btn-green{@apply bg-emerald-500 text-white shadow-md shadow-emerald-200 hover:bg-emerald-600}
+    .btn-soft{@apply bg-slate-100 text-slate-700 hover:bg-slate-200}
+    .btn-danger{@apply bg-rose-50 text-rose-600 hover:bg-rose-100}
+    .btn-sm{@apply px-3 py-2 text-sm rounded-xl}
+    .card{@apply bg-white rounded-3xl shadow-sm border border-slate-100 p-5}
+    .inp{@apply w-full rounded-2xl border-2 border-slate-200 bg-white px-4 py-3 font-semibold text-slate-800 focus:outline-none focus:border-indigo-400}
+    .badge{@apply inline-flex items-center rounded-full px-3 py-1 text-xs font-extrabold whitespace-nowrap}
+    .lbl{@apply block text-sm font-extrabold text-slate-600 mb-1}
+  }
+</style>
+<style>
+  body{font-family:'Nunito',system-ui,-apple-system,sans-serif;-webkit-tap-highlight-color:transparent}
+  @keyframes fall{0%{transform:translateY(-10vh) rotate(0);opacity:1}100%{transform:translateY(105vh) rotate(540deg);opacity:.9}}
+  .confetti{position:fixed;top:0;font-size:1.6rem;pointer-events:none;z-index:60;animation:fall linear forwards}
+  @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+  .shake{animation:shake .3s}
+  @keyframes pop{0%{transform:scale(.9);opacity:0}100%{transform:scale(1);opacity:1}}
+  .pop{animation:pop .18s ease-out}
+  .switch{position:relative;width:64px;height:36px;border-radius:999px;background:#cbd5e1;transition:.2s;flex:none}
+  .switch::after{content:'';position:absolute;top:4px;left:4px;width:28px;height:28px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+  .switch.on{background:#10b981}.switch.on::after{left:32px}
+</style>
+</head>
+<body class="bg-gradient-to-br from-indigo-50 via-white to-pink-50 min-h-screen text-slate-800">
+<div id="app"></div>
+<div id="modal"></div>
+<div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-6 z-[100] pointer-events-none"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { initializeFirestore, doc, collection, setDoc, updateDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+/* ============================ STATE ============================ */
+const S = {
+  view: 'boot', user: null, tab: 'quizzes',
+  quizzes: [], attempts: {}, settings: {},
+  loaded: { quizzes: false, attempts: false },
+  error: null, quizId: null, take: null, attemptId: null,
+  bulk: { q: '', key: '' }, parsed: null, firstQuizSnap: true
+};
+let db = null, app = null;
+// Built-in Firebase config: the app connects automatically on any device that opens this file.
+const DEFAULT_CFG = {
+  apiKey: "AIzaSyD8yqMDMRoPgBopBBFRz6DSQu8WlU5dnXs",
+  authDomain: "quiz-for-my-kids.firebaseapp.com",
+  projectId: "quiz-for-my-kids",
+  storageBucket: "quiz-for-my-kids.firebasestorage.app",
+  messagingSenderId: "1082831918353",
+  appId: "1:1082831918353:web:387e58bb5823d99028e8b0"
+};
+const A = {}; window.A = A;
+
+/* ============================ HELPERS ============================ */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid = () => Math.random().toString(36).slice(2, 10);
+const norm = s => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const kidName = k => (S.settings[k + 'Name'] || (k === 'kid1' ? 'Kid 1' : 'Kid 2')).trim();
+const assignLabel = a => a === 'both' ? 'Both kids' : kidName(a);
+const kidsOf = q => q.assignedTo === 'both' ? ['kid1', 'kid2'] : [q.assignedTo];
+const getQuiz = id => S.quizzes.find(q => q.id === id);
+const attId = (qid, kid) => `${qid}_${kid}`;
+const totalMarks = q => (q.questions || []).reduce((s, x) => s + (Number(x.marks) || 1), 0);
+const fmtTime = ms => ms ? new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); const m = Math.floor(s / 60); return m ? `${m} min ${s % 60} s` : `${s} s`; };
+const fmtNum = n => Number.isInteger(n) ? n : Math.round(n * 100) / 100;
+const kidTheme = k => k === 'kid1' ? { bg: 'from-sky-400 to-indigo-500', emoji: '🦄', ring: 'ring-sky-200' } : { bg: 'from-pink-400 to-orange-400', emoji: '🚀', ring: 'ring-pink-200' };
+
+function toast(msg, bad) {
+  const t = $('#toast');
+  t.innerHTML = `<div class="pop ${bad ? 'bg-rose-600' : 'bg-slate-800'} text-white font-bold px-5 py-3 rounded-2xl shadow-xl max-w-[90vw] text-center">${esc(msg)}</div>`;
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.innerHTML = '', 3200);
+}
+function openModal(html, wide) {
+  $('#modal').innerHTML = `<div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onmousedown="if(event.target===this)A.closeModal()">
+    <div class="pop bg-white w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-md'} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl">${html}</div></div>`;
+}
+A.closeModal = () => { $('#modal').innerHTML = ''; };
+function confirmModal(title, body, yesLabel, onYes, danger) {
+  A._yes = onYes;
+  openModal(`<h3 class="text-2xl font-black mb-2">${title}</h3><p class="text-slate-600 font-semibold mb-5">${body}</p>
+    <div class="flex gap-3"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button>
+    <button class="btn ${danger ? 'bg-rose-600 text-white' : 'btn-primary'} flex-1" onclick="A.closeModal();A._yes()">${yesLabel}</button></div>`);
+}
+function confetti() {
+  const em = ['🎉', '⭐', '🎊', '✨', '🌟', '🥳'];
+  for (let i = 0; i < 32; i++) {
+    const s = document.createElement('span'); s.className = 'confetti'; s.textContent = em[i % em.length];
+    s.style.left = Math.random() * 100 + 'vw'; s.style.animationDuration = 2 + Math.random() * 2.5 + 's'; s.style.animationDelay = Math.random() * .8 + 's';
+    document.body.appendChild(s); setTimeout(() => s.remove(), 5500);
+  }
+}
+async function hashPin(p) {
+  try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('fq:' + p)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+  catch { let h = 5381; for (const c of 'fq:' + p) h = ((h << 5) + h + c.charCodeAt(0)) | 0; return 'x' + h; }
+}
+async function checkPin(p) {
+  const h = await hashPin(p), lp = localStorage.getItem('fq_pin');
+  if (lp && lp === p) return true;
+  return !!(S.settings.pinHash && S.settings.pinHash === h);
+}
+const badgeFor = s => ({
+  not_started: ['Not Started', 'bg-slate-200 text-slate-600'], in_progress: ['In Progress', 'bg-amber-100 text-amber-700'],
+  completed: ['Completed', 'bg-emerald-100 text-emerald-700'], draft: ['Draft', 'bg-amber-100 text-amber-700'], published: ['Published', 'bg-emerald-100 text-emerald-700']
+}[s]);
+const badge = s => { const [t, c] = badgeFor(s); return `<span class="badge ${c}">${s === 'in_progress' ? '<span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse mr-1.5"></span>' : ''}${t}</span>`; };
+
+/* ============================ GRADING ============================ */
+function toNum(s) {
+  s = norm(s).replace(/,/g, '');
+  let m = s.match(/^([-+]?\d+)\s+(\d+)\s*\/\s*(\d+)(.*)$/);           // mixed number 1 1/2
+  if (m && +m[3] !== 0) { const sign = m[1].startsWith('-') ? -1 : 1; return { v: sign * (Math.abs(+m[1]) + m[2] / m[3]), rest: m[4] }; }
+  m = s.match(/^([-+]?\d*\.?\d+)\s*\/\s*(\d*\.?\d+)(.*)$/);           // fraction 3/4
+  if (m && +m[2] !== 0) return { v: m[1] / m[2], rest: m[3] };
+  m = s.match(/^([-+]?\d*\.?\d+)(.*)$/);                               // plain number (+ units)
+  if (m) return { v: parseFloat(m[1]), rest: m[2] };
+  return null;
+}
+const cleanText = s => norm(s).replace(/[.!?]+$/g, '').replace(/\s*([,;:])\s*/g, '$1');
+function isCorrect(q, given) {
+  const g = norm(given); if (!g) return false;
+  if (q.type === 'mcq') return g === norm(q.answer);
+  for (const acc of String(q.answer).split(/\s*(?:\|\||;)\s*/)) {
+    if (cleanText(g) === cleanText(acc)) return true;
+    const a = toNum(acc), b = toNum(g);
+    if (a && b && !/\d/.test(a.rest) && !/\d/.test(b.rest) && Math.abs(a.v - b.v) < 1e-6) return true;
+  }
+  return false;
+}
+function gradeQuiz(quiz, answers) {
+  const rows = quiz.questions.map(q => {
+    const given = answers[q.id] ?? '', ok = isCorrect(q, given), marks = Number(q.marks) || 1;
+    return { qid: q.id, text: q.text, type: q.type, options: q.options || [], given, correct: q.answer, isCorrect: ok, marks, earned: ok ? marks : 0 };
+  });
+  const score = rows.reduce((s, r) => s + r.earned, 0), total = rows.reduce((s, r) => s + r.marks, 0);
+  return { rows, score, total, percent: total ? Math.round(score / total * 100) : 0 };
+}
+
+/* ============================ BULK PARSER ============================ */
+const splitOpts = s => {
+  const parts = (s.includes(';') ? s.split(';') : s.split(','));
+  return parts.map(x => x.trim().replace(/^\(?[A-Fa-f][.)]\s*/, '')).filter(Boolean);
+};
+function resolveAns(opts, ans) {
+  ans = (ans || '').trim(); if (!opts.length) return ans;
+  const n = norm(ans), exact = opts.find(o => norm(o) === n); if (exact) return exact;
+  const m = ans.match(/^\(?([A-Fa-f])\)?(?:[.):]|\s|$)/);
+  if (m) { const i = m[1].toUpperCase().charCodeAt(0) - 65; if (opts[i] !== undefined) return opts[i]; }
+  return '';
+}
+const mkQ = (text, opts, ans, marks) => ({ _k: uid(), text: text.trim(), type: opts.length >= 2 ? 'mcq' : 'text', options: opts.length >= 2 ? opts : [], answer: opts.length >= 2 ? resolveAns(opts, ans) : (ans || '').trim(), marks: marks || 1 });
+function parseKey(t) {
+  const map = {};
+  const lines = (t || '').replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    for (const e of line.split(/[,;]\s*(?=(?:Q(?:uestion)?\s*)?\d+\s*[.):=\-–]\s*\S)/i)) {
+      const m = e.match(/^(?:Q(?:uestion)?\s*)?(\d+)\s*[.):=\-–]+\s*(.+)$/i) || e.match(/^(\d+)\s+(.+)$/);
+      if (m) map[+m[1]] = m[2].trim().replace(/[,;]$/, '');
+    }
+  }
+  if (!Object.keys(map).length) {
+    const tk = (t || '').split(/[\s,;]+/).filter(Boolean);
+    if (tk.length && tk.every(x => /^[A-Fa-f]$/.test(x))) tk.forEach((x, i) => map[i + 1] = x);
+    else if (lines.length > 1) lines.forEach((x, i) => map[i + 1] = x);                 // one bare answer per line
+    else if (lines.length === 1 && lines[0].includes(',')) lines[0].split(',').forEach((x, i) => { if (x.trim()) map[i + 1] = x.trim(); });
+  }
+  return map;
+}
+function parseBulk(qText, keyText) {
+  const lines = qText.replace(/\r/g, '').split('\n'), out = [], key = parseKey(keyText);
+  const structRe = /^\s*Q\s*\d*\s*[:：]/i;
+  if (lines.some(l => structRe.test(l) && l.includes('|'))) {            // structured: Q: ... | Options: ... | Ans: ...
+    lines.filter(l => structRe.test(l)).forEach((l, idx) => {
+      let text = '', opts = [], ans = '', marks = 1;
+      l.split('|').map(s => s.trim()).forEach((p, i) => {
+        let m;
+        if (i === 0) text = p.replace(/^Q\s*\d*\s*[:：]\s*/i, '');
+        else if ((m = p.match(/^(?:options?|opts?|choices?)\s*[:：]\s*(.*)$/i))) opts = splitOpts(m[1]);
+        else if ((m = p.match(/^(?:ans(?:wer)?|correct)\s*[:：]\s*(.*)$/i))) ans = m[1].trim();
+        else if ((m = p.match(/^(?:marks?|points?|pts?)\s*[:：]\s*(\d+(?:\.\d+)?)/i))) marks = parseFloat(m[1]);
+      });
+      if (!ans && key[idx + 1]) ans = key[idx + 1];
+      out.push(mkQ(text, opts, ans, marks));
+    });
+    return out.filter(q => q.text);
+  }
+  const qStart = /^\s*(?:Q(?:uestion)?\.?\s*)?(\d+)\s*[.):\-]\s*(.*)$/i;
+  const optLine = /^\s*\(?([A-Fa-f])[.)]\s+(.*)$/, ansLine = /^\s*(?:correct\s+)?(?:ans(?:wer)?|key)\s*[:：\-]\s*(.*)$/i;
+  const numbered = lines.some(l => qStart.test(l.trim()) && !optLine.test(l.trim()));
+  const qs = []; let cur = null, blank = false;
+  for (const raw of lines) {
+    const l = raw.trim();
+    if (!l) { blank = true; continue; }
+    if (!numbered && blank) cur = null; blank = false;
+    let m;
+    if ((m = l.match(ansLine))) { if (cur) cur.ans = m[1].trim(); continue; }
+    if (cur && optLine.test(l)) { l.split(/\s+(?=\(?[A-Fa-f][.)]\s)/).forEach(p => { const t = p.replace(/^\(?[A-Fa-f][.)]\s*/, '').trim(); if (t) cur.opts.push(t); }); continue; }
+    if (numbered && (m = l.match(qStart))) { cur = { text: m[2].trim(), opts: [], ans: '', num: +m[1] }; qs.push(cur); continue; }
+    if (cur) { if (cur.opts.length) cur.opts[cur.opts.length - 1] += ' ' + l; else cur.text += ' ' + l; }
+    else { cur = { text: l, opts: [], ans: '' }; qs.push(cur); }
+  }
+  qs.forEach((q, i) => { const k = key[q.num ?? (i + 1)]; out.push(mkQ(q.text, q.opts, q.ans || k || '', 1)); });
+  return out.filter(q => q.text);
+}
+
+/* ============================ FIREBASE ============================ */
+function parseCfg(txt) {
+  let s = txt.trim(); const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a < 0 || b < 0) throw new Error('no object');
+  s = s.slice(a, b + 1);
+  try { return JSON.parse(s); } catch {}
+  s = s.replace(/^\s*\/\/.*$/gm, '').replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":').replace(/'/g, '"').replace(/,\s*}/g, '}');
+  return JSON.parse(s);
+}
+function fail(err) {
+  console.error(err);
+  S.error = err?.code === 'permission-denied'
+    ? 'Firestore is blocking access. In Firebase Console open Firestore → Rules and make sure test mode / "allow read, write: if true" is on.'
+    : 'Can\'t connect to Firebase (' + (err?.code || err?.message || 'unknown') + '). Check your internet and config.';
+  render(true);
+}
+function startFirebase(cfg) {
+  try {
+    app = initializeApp(cfg);
+    db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+    onSnapshot(collection(db, 'quizzes'), snap => {
+      const prev = new Set(S.quizzes.filter(q => q.status === 'published').map(q => q.id));
+      S.quizzes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      S.loaded.quizzes = true; S.error = null;
+      if (!S.firstQuizSnap && S.user && S.user !== 'admin') {
+        S.quizzes.filter(q => q.status === 'published' && !prev.has(q.id) && kidsOf(q).includes(S.user)).forEach(q => toast('🎉 New quiz ready: ' + q.title));
+      }
+      S.firstQuizSnap = false; softRender();
+    }, fail);
+    onSnapshot(collection(db, 'attempts'), snap => {
+      S.attempts = {}; snap.docs.forEach(d => S.attempts[d.id] = { id: d.id, ...d.data() });
+      S.loaded.attempts = true; softRender();
+    }, fail);
+    onSnapshot(doc(db, 'settings', 'main'), snap => {
+      S.settings = snap.exists() ? snap.data() : {}; S.loaded.settings = true;
+      const lp = localStorage.getItem('fq_pin');
+      if (lp && !S.settings.pinHash) hashPin(lp).then(h => setDoc(doc(db, 'settings', 'main'), { pinHash: h }, { merge: true }).catch(() => {}));
+      softRender();
+    }, fail);
+  } catch (e) { fail(e); }
+}
+
+/* ============================ RENDER ROUTER ============================ */
+function softRender() {
+  if (S.view === 'take' || S.view === 'setup') return;
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('#app') && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+  render(true);
+}
+function render() {
+  const app = $('#app');
+  if (S.view === 'setup') app.innerHTML = setupView();
+  else if (!S.user) app.innerHTML = landingView();
+  else if (S.user === 'admin') app.innerHTML = S.view === 'editor' ? editorView() : S.view === 'bulk' ? bulkView() : adminView();
+  else app.innerHTML = S.view === 'take' ? takeView() : S.view === 'result' ? resultView() : kidHome();
+}
+const loading = () => `<div class="py-16 text-center text-slate-400 font-bold"><div class="text-4xl animate-bounce mb-2">⏳</div>Loading…</div>`;
+const errBanner = () => S.error ? `<div class="bg-rose-50 border-2 border-rose-200 text-rose-700 font-bold rounded-2xl p-4 mb-4 text-sm">⚠️ ${esc(S.error)}</div>` : '';
+function topbar(title, sub, kid) {
+  const th = kid ? kidTheme(kid) : null;
+  return `<div class="sticky top-0 z-20 bg-white/85 backdrop-blur border-b border-slate-100">
+    <div class="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
+      <div class="w-11 h-11 rounded-2xl bg-gradient-to-br ${th ? th.bg : 'from-indigo-500 to-purple-500'} flex items-center justify-center text-2xl shadow">${th ? th.emoji : '👨‍👩‍👧'}</div>
+      <div class="flex-1 min-w-0"><div class="font-black text-lg leading-tight truncate">${title}</div><div class="text-xs font-bold text-slate-400 truncate">${sub}</div></div>
+      <button class="btn btn-soft btn-sm" onclick="A.logout()">${kid ? '🔄 Switch' : '🚪 Exit'}</button>
+    </div></div>`;
+}
+
+/* ============================ SETUP / LANDING ============================ */
+function setupView() {
+  return `<div class="min-h-screen flex items-center justify-center p-4"><div class="card w-full max-w-lg !p-6 shadow-xl">
+    <div class="text-center mb-4"><div class="text-5xl mb-1">🛠️</div><h1 class="text-3xl font-black text-indigo-700">Initial Setup</h1>
+    <p class="text-slate-500 font-semibold text-sm">One-time setup so quizzes sync across all your devices.</p></div>
+    <details class="mb-4 bg-indigo-50 rounded-2xl p-4 text-sm font-semibold text-slate-700"><summary class="font-extrabold cursor-pointer text-indigo-700">How to get your Firebase config (3 clicks)</summary>
+      <ol class="list-decimal ml-5 mt-2 space-y-1.5">
+        <li>Open <b>console.firebase.google.com</b> → <b>Add project</b> (turn Analytics off).</li>
+        <li><b>Build → Firestore Database → Create database → Start in test mode</b> → Enable.</li>
+        <li>⚙️ <b>Project settings → General → Your apps → Web (&lt;/&gt;)</b> → register → copy the <code>firebaseConfig</code> block.</li></ol></details>
+    <label class="lbl">Firebase Config (paste the whole { … } block)</label>
+    <textarea id="su-cfg" rows="7" class="inp font-mono !text-xs" placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "...", ... }'></textarea>
+    <label class="lbl mt-4">Admin PIN (4 digits)</label>
+    <input id="su-pin" type="password" inputmode="numeric" maxlength="4" class="inp text-center text-2xl tracking-[.6em]" placeholder="••••" oninput="this.value=this.value.replace(/\\D/g,'')">
+    <div id="su-err" class="text-rose-600 font-bold text-sm mt-3 min-h-[1.25rem]"></div>
+    <button class="btn btn-primary w-full mt-2" onclick="A.saveSetup()">Save &amp; Connect 🚀</button>
+  </div></div>`;
+}
+A.saveSetup = () => {
+  const err = m => $('#su-err').textContent = m;
+  let cfg; try { cfg = parseCfg($('#su-cfg').value); } catch { return err('Could not read that config. Paste the whole { … } block from Firebase.'); }
+  if (!cfg.apiKey || !cfg.projectId) return err('Config needs at least apiKey and projectId.');
+  const pin = $('#su-pin').value; if (!/^\d{4}$/.test(pin)) return err('Please choose a 4-digit PIN.');
+  localStorage.setItem('fq_cfg', JSON.stringify(cfg)); localStorage.setItem('fq_pin', pin);
+  S.view = 'landing'; startFirebase(cfg); render(true);
+};
+function landingView() {
+  const kidCard = k => { const t = kidTheme(k); return `<button onclick="A.loginKid('${k}')" class="text-left rounded-3xl p-5 bg-gradient-to-br ${t.bg} text-white shadow-lg active:scale-95 transition flex items-center gap-4">
+      <span class="text-5xl">${t.emoji}</span><span><span class="block text-2xl font-black">${esc(kidName(k))}</span><span class="block font-bold text-white/80 text-sm">Tap to start 🎯</span></span></button>`; };
+  return `<div class="min-h-screen flex flex-col items-center justify-center p-5"><div class="w-full max-w-md">
+    <div class="text-center mb-7"><div class="text-6xl mb-2">🎓</div><h1 class="text-4xl font-black text-indigo-700">Family Quiz Time</h1><p class="text-slate-500 font-bold">Who's playing today?</p></div>
+    ${errBanner()}
+    <div class="grid gap-4">${kidCard('kid1')}${kidCard('kid2')}
+      <button onclick="A.askPin()" class="text-left rounded-3xl p-4 bg-white border-2 border-slate-200 shadow-sm active:scale-95 transition flex items-center gap-4">
+        <span class="text-4xl">🔐</span><span><span class="block text-xl font-black text-slate-700">Parent (Admin)</span><span class="block font-bold text-slate-400 text-sm">PIN required</span></span></button>
+    </div></div></div>`;
+}
+A.loginKid = k => { S.user = k; S.view = 'home'; sessionStorage.setItem('fq_user', k); render(true); window.scrollTo(0, 0); };
+A.logout = () => { S.user = null; S.view = 'landing'; S.take = null; sessionStorage.removeItem('fq_user'); A.closeModal(); render(true); };
+A.askPin = () => {
+  if (!localStorage.getItem('fq_pin') && S.loaded.settings && !S.settings.pinHash) {   // first ever use: create the PIN
+    openModal(`<div class="text-center"><div class="text-5xl mb-2">🔐</div><h3 class="text-2xl font-black mb-1">Create your Parent PIN</h3><p class="text-slate-500 font-semibold text-sm mb-4">Choose a 4-digit PIN. You'll use it to open the Parent area.</p>
+      <input id="newpin-in" type="password" inputmode="numeric" maxlength="4" autocomplete="off" class="inp text-center text-3xl tracking-[.7em] !py-4" oninput="this.value=this.value.replace(/\\D/g,'')">
+      <div class="flex gap-3 mt-4"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.createPin()">Save PIN</button></div></div>`);
+    setTimeout(() => $('#newpin-in')?.focus(), 50); return;
+  }
+  openModal(`<div class="text-center"><div class="text-5xl mb-2">🔐</div><h3 class="text-2xl font-black mb-1">Parent PIN</h3><p class="text-slate-500 font-semibold text-sm mb-4">Enter your 4-digit PIN</p>
+    <input id="pin-in" type="password" inputmode="numeric" maxlength="4" autocomplete="off" class="inp text-center text-3xl tracking-[.7em] !py-4" oninput="A.pinInput(this)">
+    <div id="pin-msg" class="text-rose-600 font-bold text-sm mt-3 min-h-[1.25rem]"></div>
+    <button class="btn btn-soft w-full mt-2" onclick="A.closeModal()">Cancel</button></div>`);
+  setTimeout(() => $('#pin-in')?.focus(), 50);
+};
+A.createPin = async () => {
+  const p = $('#newpin-in').value; if (!/^\d{4}$/.test(p)) return toast('PIN must be 4 digits', true);
+  localStorage.setItem('fq_pin', p);
+  try { await setDoc(doc(db, 'settings', 'main'), { pinHash: await hashPin(p) }, { merge: true }); } catch (e) { return fail(e); }
+  A.closeModal(); S.user = 'admin'; S.view = 'admin'; S.tab = 'quizzes'; sessionStorage.setItem('fq_user', 'admin'); render(true);
+};
+A.pinInput = async el => {
+  el.value = el.value.replace(/\D/g, '').slice(0, 4);
+  if (el.value.length < 4) return;
+  if (await checkPin(el.value)) { A.closeModal(); S.user = 'admin'; S.view = 'admin'; S.tab = 'quizzes'; sessionStorage.setItem('fq_user', 'admin'); render(true); }
+  else {
+    const hasAny = localStorage.getItem('fq_pin') || S.settings.pinHash;
+    $('#pin-msg').textContent = hasAny ? 'Wrong PIN, try again.' : 'Still connecting… wait a moment and retry.';
+    el.classList.add('shake'); setTimeout(() => { el.classList.remove('shake'); el.value = ''; }, 350);
+  }
+};
+
+/* ============================ ADMIN: SHELL ============================ */
+function adminView() {
+  const tabs = [['quizzes', '📚 Quizzes'], ['results', '📊 Results'], ['settings', '⚙️ Settings']];
+  return topbar('Parent Dashboard', 'Manage quizzes &amp; track progress') + `<div class="max-w-3xl mx-auto px-4 py-4 pb-24">
+    <div class="flex gap-2 mb-4 overflow-x-auto">${tabs.map(([k, l]) => `<button onclick="A.tab('${k}')" class="btn btn-sm ${S.tab === k ? 'btn-primary' : 'btn-soft'} whitespace-nowrap">${l}</button>`).join('')}</div>
+    ${errBanner()}${!S.loaded.quizzes ? loading() : S.tab === 'quizzes' ? quizzesTab() : S.tab === 'results' ? resultsTab() : settingsTab()}</div>`;
+}
+A.tab = t => { S.tab = t; render(true); };
+
+/* ============================ ADMIN: QUIZ LIST ============================ */
+function quizzesTab() {
+  const list = [...S.quizzes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return `<button class="btn btn-primary w-full mb-4" onclick="A.newQuiz()">➕ New Quiz / Question Set</button>` +
+    (list.length ? list.map(q => `<div class="card mb-3">
+      <div class="flex items-start gap-3"><div class="flex-1 min-w-0">
+        <div class="font-black text-lg leading-tight">${esc(q.title)}</div>
+        <div class="text-sm font-bold text-slate-500 mt-1">👤 ${esc(assignLabel(q.assignedTo))} · ${(q.questions || []).length} questions · ${fmtNum(totalMarks(q))} marks</div>
+        <div class="mt-2">${badge(q.status)}</div></div>
+        <div class="flex flex-col items-center gap-1"><div class="switch ${q.status === 'published' ? 'on' : ''} cursor-pointer" onclick="A.togglePublish('${q.id}')"></div><div class="text-[10px] font-extrabold text-slate-400">${q.status === 'published' ? 'LIVE' : 'HIDDEN'}</div></div></div>
+      <div class="flex gap-2 mt-3"><button class="btn btn-soft btn-sm flex-1" onclick="A.openQuiz('${q.id}')">✏️ Edit questions</button>
+        <button class="btn btn-danger btn-sm" onclick="A.delQuiz('${q.id}')">🗑️</button></div></div>`).join('')
+      : `<div class="card text-center py-10"><div class="text-5xl mb-2">📝</div><p class="font-bold text-slate-500">No quizzes yet. Create your first question set!</p></div>`);
+}
+A.newQuiz = () => openModal(`<h3 class="text-2xl font-black mb-4">New Quiz</h3>
+  <label class="lbl">Quiz name</label><input id="nq-title" class="inp" placeholder="e.g. Standard 2 Math - Set 1">
+  <label class="lbl mt-4">Assign to</label>
+  <div class="grid grid-cols-3 gap-2">${['kid1', 'kid2', 'both'].map((v, i) => `<label class="cursor-pointer"><input type="radio" name="nq-as" value="${v}" class="peer hidden" ${i === 2 ? 'checked' : ''}>
+    <div class="text-center rounded-2xl border-2 border-slate-200 py-3 px-1 font-extrabold text-sm peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:text-indigo-700">${esc(assignLabel(v))}</div></label>`).join('')}</div>
+  <p class="text-xs font-bold text-slate-400 mt-3">New quizzes start as <b>Draft</b> — kids can't see them until you publish.</p>
+  <div class="flex gap-3 mt-5"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.createQuiz()">Create</button></div>`);
+A.createQuiz = async () => {
+  const title = $('#nq-title').value.trim(); if (!title) return toast('Please enter a quiz name', true);
+  const assignedTo = document.querySelector('input[name=nq-as]:checked').value;
+  const id = doc(collection(db, 'quizzes')).id;
+  try { await setDoc(doc(db, 'quizzes', id), { title, assignedTo, status: 'draft', questions: [], createdAt: Date.now() }); } catch (e) { return fail(e); }
+  A.closeModal(); S.quizId = id; S.view = 'editor'; render(true);
+};
+A.togglePublish = async id => {
+  const q = getQuiz(id); if (!q) return;
+  const publishing = q.status !== 'published';
+  if (publishing && !(q.questions || []).length) return toast('Add at least one question before publishing', true);
+  try { await updateDoc(doc(db, 'quizzes', id), { status: publishing ? 'published' : 'draft', publishedAt: publishing ? Date.now() : null }); toast(publishing ? '✅ Published — kids can see it now!' : 'Moved back to Draft'); } catch (e) { fail(e); }
+};
+A.delQuiz = id => confirmModal('Delete this quiz?', 'This also removes all its questions. Kids\' past results for it will be deleted too.', 'Delete', async () => {
+  try {
+    await deleteDoc(doc(db, 'quizzes', id));
+    for (const a of Object.values(S.attempts)) if (a.quizId === id) await deleteDoc(doc(db, 'attempts', a.id));
+  } catch (e) { fail(e); }
+}, true);
+A.openQuiz = id => { S.quizId = id; S.view = 'editor'; render(true); window.scrollTo(0, 0); };
+A.backAdmin = () => { S.view = 'admin'; S.parsed = null; render(true); };
+
+/* ============================ ADMIN: QUIZ EDITOR ============================ */
+function editorView() {
+  const q = getQuiz(S.quizId); if (!q) { S.view = 'admin'; return adminView(); }
+  const qs = q.questions || [], pub = q.status === 'published';
+  return topbar('Edit Quiz', esc(q.title)) + `<div class="max-w-3xl mx-auto px-4 py-4 pb-28">
+    <button class="btn btn-soft btn-sm mb-3" onclick="A.backAdmin()">← Back to quizzes</button>
+    <div class="card mb-4">
+      <label class="lbl">Quiz name</label><input id="ed-title" class="inp" value="${esc(q.title)}" onchange="A.saveMeta()">
+      <label class="lbl mt-3">Assigned to</label>
+      <select id="ed-as" class="inp" onchange="A.saveMeta()">${['kid1', 'kid2', 'both'].map(v => `<option value="${v}" ${q.assignedTo === v ? 'selected' : ''}>${esc(assignLabel(v))}</option>`).join('')}</select>
+      <div class="mt-4 flex items-center gap-3 rounded-2xl p-3 ${pub ? 'bg-emerald-50' : 'bg-amber-50'}">
+        <div class="flex-1"><div class="font-black">${pub ? '✅ Published' : '📝 Draft'} — Publish / Notify Ready</div>
+        <div class="text-xs font-bold text-slate-500">${pub ? 'Kids can see and take this quiz now.' : 'Hidden from kids. Flip the switch when all questions are added.'}</div></div>
+        <div class="switch ${pub ? 'on' : ''} cursor-pointer" onclick="A.togglePublish('${q.id}')"></div></div>
+    </div>
+    <div class="flex items-center justify-between mb-2"><h3 class="font-black text-lg">Questions (${qs.length}) <span class="text-slate-400 text-sm font-bold">· ${fmtNum(totalMarks(q))} marks</span></h3></div>
+    <div class="grid grid-cols-2 gap-2 mb-4"><button class="btn btn-primary" onclick="A.openQ(-1)">➕ Add one</button><button class="btn btn-green" onclick="A.openBulk()">📋 Paste many</button></div>
+    ${qs.length ? qs.map((x, i) => `<div class="card mb-3 !p-4"><div class="flex gap-3">
+      <div class="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 font-black flex items-center justify-center flex-none">${i + 1}</div>
+      <div class="flex-1 min-w-0"><div class="font-bold whitespace-pre-wrap break-words">${esc(x.text)}</div>
+        ${x.type === 'mcq' ? `<ul class="mt-2 grid gap-1 text-sm">${x.options.map((o, oi) => `<li class="rounded-lg px-2 py-1 font-semibold ${o === x.answer ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-50 text-slate-600'}">${String.fromCharCode(65 + oi)}. ${esc(o)}${o === x.answer ? ' ✓' : ''}</li>`).join('')}</ul>`
+          : `<div class="mt-2 text-sm font-bold text-emerald-700 bg-emerald-50 rounded-lg px-2 py-1 inline-block">Answer: ${esc(x.answer)}</div>`}
+        <div class="mt-2 flex flex-wrap gap-2 items-center"><span class="badge bg-slate-100 text-slate-600">${x.type === 'mcq' ? 'Multiple choice' : 'Direct input'}</span><span class="badge bg-indigo-50 text-indigo-600">${fmtNum(Number(x.marks) || 1)} mark${(Number(x.marks) || 1) === 1 ? '' : 's'}</span></div></div>
+      <div class="flex flex-col gap-1"><button class="btn btn-soft btn-sm" onclick="A.openQ(${i})">✏️</button><button class="btn btn-danger btn-sm" onclick="A.delQ(${i})">🗑️</button></div></div></div>`).join('')
+      : `<div class="card text-center py-8 text-slate-400 font-bold">No questions yet. Add some above!</div>`}
+  </div>`;
+}
+A.saveMeta = async () => {
+  const q = getQuiz(S.quizId); if (!q) return;
+  const title = $('#ed-title').value.trim() || q.title;
+  try { await updateDoc(doc(db, 'quizzes', q.id), { title, assignedTo: $('#ed-as').value }); toast('Saved'); } catch (e) { fail(e); }
+};
+A.delQ = i => confirmModal('Delete question?', 'This can\'t be undone.', 'Delete', async () => {
+  const q = getQuiz(S.quizId), qs = [...q.questions]; qs.splice(i, 1);
+  try { await updateDoc(doc(db, 'quizzes', q.id), { questions: qs }); } catch (e) { fail(e); }
+}, true);
+A.openQ = idx => {
+  const q = getQuiz(S.quizId), ex = idx >= 0 ? q.questions[idx] : null;
+  S.qm = { idx, type: ex?.type || 'mcq' };
+  const opts = ex?.type === 'mcq' ? ex.options.join('\n') : '';
+  openModal(`<h3 class="text-2xl font-black mb-4">${ex ? 'Edit' : 'Add'} Question</h3>
+    <label class="lbl">Question</label><textarea id="qm-text" rows="3" class="inp">${esc(ex?.text || '')}</textarea>
+    <label class="lbl mt-3">Type</label>
+    <div class="grid grid-cols-2 gap-2"><button id="qm-t-mcq" class="btn btn-sm" onclick="A.qmType('mcq')">🔘 Multiple choice</button><button id="qm-t-text" class="btn btn-sm" onclick="A.qmType('text')">⌨️ Direct input</button></div>
+    <div id="qm-mcq" class="mt-3"><label class="lbl">Options (one per line)</label><textarea id="qm-opts" rows="4" class="inp" oninput="A.qmOpts()" placeholder="Option A&#10;Option B&#10;Option C&#10;Option D">${esc(opts)}</textarea>
+      <label class="lbl mt-3">Correct option</label><select id="qm-ans" class="inp"></select></div>
+    <div id="qm-txt" class="mt-3"><label class="lbl">Correct answer</label><input id="qm-ansT" class="inp" value="${esc(ex?.type === 'text' ? ex.answer : '')}" placeholder="e.g. 24">
+      <p class="text-xs font-bold text-slate-400 mt-1">Numbers match smartly (24 = 24.0 = 24 cm). Separate several accepted answers with ;</p></div>
+    <label class="lbl mt-3">Marks</label><input id="qm-marks" type="number" min="0.5" step="0.5" class="inp" value="${fmtNum(Number(ex?.marks) || 1)}">
+    <div class="flex gap-3 mt-5"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.saveQ()">Save</button></div>`, true);
+  A.qmType(S.qm.type); A.qmOpts(ex?.type === 'mcq' ? ex.answer : '');
+};
+A.qmType = t => {
+  S.qm.type = t;
+  $('#qm-mcq').style.display = t === 'mcq' ? '' : 'none'; $('#qm-txt').style.display = t === 'text' ? '' : 'none';
+  $('#qm-t-mcq').className = 'btn btn-sm ' + (t === 'mcq' ? 'btn-primary' : 'btn-soft'); $('#qm-t-text').className = 'btn btn-sm ' + (t === 'text' ? 'btn-primary' : 'btn-soft');
+};
+A.qmOpts = sel => {
+  const s = $('#qm-ans'), keep = sel ?? s.value, o = $('#qm-opts').value.split('\n').map(x => x.trim()).filter(Boolean);
+  s.innerHTML = o.length ? o.map((x, i) => `<option value="${esc(x)}" ${x === keep ? 'selected' : ''}>${String.fromCharCode(65 + i)}. ${esc(x)}</option>`).join('') : '<option value="">(add options first)</option>';
+};
+A.saveQ = async () => {
+  const q = getQuiz(S.quizId), text = $('#qm-text').value.trim(), type = S.qm.type, marks = parseFloat($('#qm-marks').value) || 1;
+  if (!text) return toast('Please type the question', true);
+  let options = [], answer = '';
+  if (type === 'mcq') {
+    options = $('#qm-opts').value.split('\n').map(x => x.trim()).filter(Boolean); answer = $('#qm-ans').value;
+    if (options.length < 2) return toast('Add at least 2 options', true); if (!answer) return toast('Pick the correct option', true);
+  } else { answer = $('#qm-ansT').value.trim(); if (!answer) return toast('Enter the correct answer', true); }
+  const qs = [...(q.questions || [])], ex = S.qm.idx >= 0 ? qs[S.qm.idx] : null;
+  const item = { id: ex?.id || uid(), text, type, options, answer, marks };
+  if (ex) qs[S.qm.idx] = item; else qs.push(item);
+  try { await updateDoc(doc(db, 'quizzes', q.id), { questions: qs }); A.closeModal(); toast('Question saved ✔'); } catch (e) { fail(e); }
+};
+
+/* ============================ ADMIN: BULK PASTE ============================ */
+A.openBulk = () => { S.view = 'bulk'; S.parsed = null; render(true); window.scrollTo(0, 0); };
+function bulkView() {
+  const q = getQuiz(S.quizId); if (!q) { S.view = 'admin'; return adminView(); }
+  return topbar('Paste Many Questions', esc(q.title)) + `<div class="max-w-3xl mx-auto px-4 py-4 pb-28">
+    <button class="btn btn-soft btn-sm mb-3" onclick="S_back()">← Back to quiz</button>
+    <div class="card mb-4">
+      <details class="mb-3 bg-indigo-50 rounded-2xl p-3 text-xs font-bold text-slate-600"><summary class="cursor-pointer font-extrabold text-indigo-700 text-sm">Accepted formats</summary>
+        <p class="mt-2"><b>1) Simple structured (one question per line):</b></p>
+        <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">Q: What is 7 x 8? | Options: 54, 56, 58, 64 | Ans: 56
+Q: 12 + 13 = ? | Ans: 25</pre>
+        <p class="mt-2"><b>2) Paste from AI / Word</b> (numbered questions, options A) B) C) D), then put the answers in the Answer Key box):</p>
+        <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">1. Which shape has 3 sides?
+A) Square  B) Triangle  C) Circle  D) Oval
+2. What is 15 + 9?
+
+Answer key:  1-B, 2-24    (or one per line, or just: B, 24 …)</pre></details>
+      <label class="lbl">Questions</label>
+      <textarea id="bk-q" rows="10" class="inp !text-sm font-mono" placeholder="Paste your questions here…" oninput="S_bk('q',this.value)">${esc(S.bulk.q)}</textarea>
+      <label class="lbl mt-3">Answer Key <span class="font-semibold text-slate-400">(optional if answers are inside the questions)</span></label>
+      <textarea id="bk-k" rows="3" class="inp !text-sm font-mono" placeholder="1. B&#10;2. 24 cm&#10;3. C" oninput="S_bk('key',this.value)">${esc(S.bulk.key)}</textarea>
+      <button class="btn btn-primary w-full mt-4" onclick="A.parse()">🔍 Preview Parsed Questions</button></div>
+    ${S.parsed ? previewList() : ''}</div>`;
+}
+window.S_back = () => { S.view = 'editor'; S.parsed = null; render(true); };
+window.S_bk = (k, v) => { S.bulk[k] = v; };
+A.parse = () => {
+  if (!S.bulk.q.trim()) return toast('Paste some questions first', true);
+  S.parsed = parseBulk(S.bulk.q, S.bulk.key);
+  if (!S.parsed.length) { S.parsed = null; return toast('Couldn\'t find any questions — check the format tips above', true); }
+  render(true); setTimeout(() => $('#pv-top')?.scrollIntoView({ behavior: 'smooth' }), 50);
+};
+const badQ = p => !p.text.trim() || !p.answer.trim() || (p.type === 'mcq' && p.options.length < 2);
+function previewList() {
+  const bad = S.parsed.filter(badQ).length;
+  return `<div id="pv-top" class="flex items-center justify-between mb-2"><h3 class="font-black text-lg">Preview (${S.parsed.length})</h3>
+    ${bad ? `<span class="badge bg-rose-100 text-rose-700">${bad} need attention</span>` : `<span class="badge bg-emerald-100 text-emerald-700">All good ✓</span>`}</div>` +
+    S.parsed.map((p, i) => `<div class="card mb-3 !p-4 ${badQ(p) ? '!border-rose-300 !border-2' : ''}">
+      <div class="flex items-center justify-between mb-2"><span class="font-black text-indigo-700">#${i + 1}</span><button class="btn btn-danger btn-sm" onclick="A.ppDel(${i})">Remove</button></div>
+      <textarea rows="2" class="inp !text-sm" oninput="A.pp(${i},'text',this.value)">${esc(p.text)}</textarea>
+      <div class="grid grid-cols-2 gap-2 mt-2"><div><label class="lbl">Type</label><select class="inp !py-2" onchange="A.ppType(${i},this.value)"><option value="mcq" ${p.type === 'mcq' ? 'selected' : ''}>Multiple choice</option><option value="text" ${p.type === 'text' ? 'selected' : ''}>Direct input</option></select></div>
+        <div><label class="lbl">Marks</label><input type="number" min="0.5" step="0.5" class="inp !py-2" value="${fmtNum(p.marks)}" oninput="A.pp(${i},'marks',parseFloat(this.value)||1)"></div></div>
+      ${p.type === 'mcq' ? `<label class="lbl mt-2">Options (one per line)</label><textarea rows="4" class="inp !text-sm" onchange="A.ppOpts(${i},this.value)">${esc(p.options.join('\n'))}</textarea>
+        <label class="lbl mt-2">Correct option</label><select class="inp !py-2 ${p.answer ? '' : '!border-rose-400'}" onchange="A.pp(${i},'answer',this.value);render(true)"><option value="">— choose —</option>${p.options.map((o, oi) => `<option value="${esc(o)}" ${o === p.answer ? 'selected' : ''}>${String.fromCharCode(65 + oi)}. ${esc(o)}</option>`).join('')}</select>`
+        : `<label class="lbl mt-2">Correct answer</label><input class="inp !py-2 ${p.answer ? '' : '!border-rose-400'}" value="${esc(p.answer)}" oninput="A.pp(${i},'answer',this.value)" onchange="render(true)" placeholder="e.g. 24">`}
+    </div>`).join('') +
+    `<div class="fixed bottom-0 inset-x-0 z-30 bg-white/90 backdrop-blur border-t border-slate-100 p-3"><div class="max-w-3xl mx-auto"><button class="btn btn-green w-full" onclick="A.saveParsed()">💾 Save ${S.parsed.length} question${S.parsed.length > 1 ? 's' : ''} to this quiz</button></div></div>`;
+}
+window.render = render;
+A.pp = (i, k, v) => { S.parsed[i][k] = v; };
+A.ppDel = i => { S.parsed.splice(i, 1); if (!S.parsed.length) S.parsed = null; render(true); };
+A.ppType = (i, t) => { const p = S.parsed[i]; p.type = t; if (t === 'mcq' && !p.options.length) p.options = ['', '']; p.answer = t === 'mcq' ? '' : p.answer; render(true); };
+A.ppOpts = (i, v) => { const p = S.parsed[i]; p.options = v.split('\n').map(x => x.trim()).filter(Boolean); if (!p.options.includes(p.answer)) p.answer = ''; render(true); };
+A.saveParsed = async () => {
+  const q = getQuiz(S.quizId), bad = S.parsed.findIndex(badQ);
+  if (bad >= 0) { toast(`Question #${bad + 1} needs attention (text, options or correct answer)`, true); document.querySelectorAll('#app .card')[bad + 1]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  const add = S.parsed.map(p => ({ id: uid(), text: p.text.trim(), type: p.type, options: p.type === 'mcq' ? p.options : [], answer: p.answer.trim(), marks: Number(p.marks) || 1 }));
+  try { await updateDoc(doc(db, 'quizzes', q.id), { questions: [...(q.questions || []), ...add] }); S.bulk = { q: '', key: '' }; S.parsed = null; S.view = 'editor'; render(true); toast(`✅ Added ${add.length} questions`); window.scrollTo(0, 0); } catch (e) { fail(e); }
+};
+
+/* ============================ ADMIN: RESULTS ============================ */
+function resultsTab() {
+  const list = [...S.quizzes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (!list.length) return `<div class="card text-center py-10 text-slate-400 font-bold">No quizzes yet.</div>`;
+  return list.map(q => `<div class="card mb-3 !p-4"><div class="flex items-center gap-2 mb-2"><div class="font-black flex-1 min-w-0 truncate">${esc(q.title)}</div>${q.status === 'draft' ? badge('draft') : ''}</div>
+    ${kidsOf(q).map(k => {
+      const a = S.attempts[attId(q.id, k)], st = a ? a.status : 'not_started', th = kidTheme(k);
+      return `<div class="rounded-2xl bg-slate-50 p-3 mb-2 last:mb-0 ${st === 'completed' ? 'cursor-pointer hover:bg-emerald-50' : ''}" ${st === 'completed' ? `onclick="A.detail('${a.id}')"` : ''}>
+        <div class="flex items-center gap-2 flex-wrap"><span class="text-xl">${th.emoji}</span><span class="font-extrabold flex-1">${esc(kidName(k))}</span>${badge(st)}
+          ${a ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">↺ Reset</button>` : ''}</div>
+        ${st === 'completed' ? `<div class="mt-2 text-sm font-bold text-slate-600 flex flex-wrap gap-x-4 gap-y-1"><span class="text-emerald-700 font-black">${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%</span><span>⏱ ${fmtDur(a.timeTaken)}</span><span>🗓 ${fmtTime(a.completedAt)}</span><span class="text-indigo-600">View breakdown ›</span></div>`
+          : st === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}</div>`;
+    }).join('')}</div>`).join('');
+}
+A.detail = id => {
+  const a = S.attempts[id]; if (!a) return;
+  openModal(`<div class="flex items-start gap-2 mb-3"><div class="flex-1"><h3 class="text-xl font-black leading-tight">${esc(a.quizTitle || 'Quiz')}</h3><div class="text-sm font-bold text-slate-500">${esc(kidName(a.kidId))}</div></div><button class="btn btn-soft btn-sm" onclick="A.closeModal()">✕</button></div>
+    <div class="rounded-2xl bg-emerald-50 p-4 mb-4 text-center"><div class="text-4xl font-black text-emerald-700">${fmtNum(a.score)} / ${fmtNum(a.total)} <span class="text-2xl">· ${a.percent}%</span></div>
+      <div class="text-xs font-bold text-slate-500 mt-1">⏱ ${fmtDur(a.timeTaken)} · Started ${fmtTime(a.startedAt)} · Finished ${fmtTime(a.completedAt)}</div></div>
+    ${reviewList(a, true)}
+    <button class="btn btn-danger w-full mt-3" onclick="A.closeModal();A.resetAttempt('${a.id}')">↺ Reset attempt (let ${esc(kidName(a.kidId))} retake)</button>`, true);
+};
+A.resetAttempt = id => confirmModal('Reset this attempt?', 'The score and answers will be deleted and the quiz becomes "Not Started" so they can retake it.', 'Reset', async () => {
+  try { await deleteDoc(doc(db, 'attempts', id)); toast('Attempt reset'); } catch (e) { fail(e); }
+}, true);
+function reviewList(a, admin) {
+  return (a.answers || []).map((r, i) => `<div class="rounded-2xl border-2 p-3 mb-2 ${r.isCorrect ? 'border-emerald-200 bg-emerald-50/60' : 'border-rose-200 bg-rose-50/60'}">
+    <div class="flex gap-2"><span class="text-xl">${r.isCorrect ? '✅' : '❌'}</span><div class="flex-1 min-w-0">
+      <div class="font-bold whitespace-pre-wrap break-words"><span class="text-slate-400">${i + 1}.</span> ${esc(r.text)}</div>
+      <div class="text-sm font-bold mt-1 ${r.isCorrect ? 'text-emerald-700' : 'text-rose-700'}">${admin ? 'Submitted' : 'Your answer'}: ${r.given ? esc(r.given) : '<i>no answer</i>'}</div>
+      ${r.isCorrect ? '' : `<div class="text-sm font-bold text-emerald-700">Correct answer: ${esc(r.correct)}</div>`}
+      ${admin && r.isCorrect ? `<div class="text-xs font-bold text-slate-400">Correct: ${esc(r.correct)}</div>` : ''}</div>
+      <span class="badge ${r.isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'} h-fit">${fmtNum(r.earned)}/${fmtNum(r.marks)}</span></div></div>`).join('');
+}
+
+/* ============================ ADMIN: SETTINGS ============================ */
+function settingsTab() {
+  return `<div class="card mb-4"><h3 class="font-black text-lg mb-3">👧 Kids' names</h3>
+    <label class="lbl">Kid 1</label><input id="st-k1" class="inp" value="${esc(kidName('kid1'))}">
+    <label class="lbl mt-3">Kid 2</label><input id="st-k2" class="inp" value="${esc(kidName('kid2'))}">
+    <button class="btn btn-primary w-full mt-4" onclick="A.saveNames()">Save names</button></div>
+  <div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
+    <p class="text-sm font-semibold text-slate-500 mb-3">Open this link once on each tablet — it saves the Firebase connection automatically (your PIN is <b>not</b> included). The app must be hosted at a web address for tablets to open it.</p>
+    <button class="btn btn-green w-full" onclick="A.makeLink()">Generate device link</button><div id="st-link" class="mt-3"></div></div>
+  <div class="card mb-4"><h3 class="font-black text-lg mb-3">🔐 Change PIN</h3>
+    <input id="st-pin" type="password" inputmode="numeric" maxlength="4" class="inp text-center text-2xl tracking-[.6em]" placeholder="••••" oninput="this.value=this.value.replace(/\\D/g,'')">
+    <button class="btn btn-soft w-full mt-3" onclick="A.savePin()">Update PIN</button></div>
+  <div class="card"><h3 class="font-black text-lg mb-2">🧰 This device</h3>
+    <button class="btn btn-danger w-full" onclick="A.disconnect()">Disconnect &amp; clear setup on this device</button>
+    <p class="text-xs font-bold text-slate-400 mt-2">Your quizzes stay safe in Firebase. Reminder: Firestore "test mode" rules expire after 30 days — see the notes at the top of index.html to make them permanent.</p></div>`;
+}
+A.saveNames = async () => {
+  const k1 = $('#st-k1').value.trim() || 'Kid 1', k2 = $('#st-k2').value.trim() || 'Kid 2';
+  try { await setDoc(doc(db, 'settings', 'main'), { kid1Name: k1, kid2Name: k2 }, { merge: true }); toast('Names saved ✔'); } catch (e) { fail(e); }
+};
+A.makeLink = () => {
+  const cfg = localStorage.getItem('fq_cfg'); if (!cfg) return toast('No config found on this device', true);
+  const url = location.href.split('?')[0].split('#')[0] + '?cfg=' + encodeURIComponent(btoa(unescape(encodeURIComponent(cfg))));
+  $('#st-link').innerHTML = `<textarea id="st-url" readonly rows="4" class="inp !text-xs font-mono" onclick="this.select()">${esc(url)}</textarea>
+    <button class="btn btn-soft w-full mt-2" onclick="A.copyLink()">📋 Copy link</button>
+    ${location.protocol === 'file:' ? '<p class="text-xs font-bold text-amber-700 mt-2">⚠️ You opened this as a local file, so this link points to your computer. Host index.html online first (Netlify Drop / GitHub Pages), then generate the link from the hosted copy.</p>' : ''}`;
+};
+A.copyLink = async () => { const el = $('#st-url'); el.select(); try { await navigator.clipboard.writeText(el.value); } catch { document.execCommand('copy'); } toast('Link copied 📋'); };
+A.savePin = async () => {
+  const p = $('#st-pin').value; if (!/^\d{4}$/.test(p)) return toast('PIN must be 4 digits', true);
+  localStorage.setItem('fq_pin', p);
+  try { await setDoc(doc(db, 'settings', 'main'), { pinHash: await hashPin(p) }, { merge: true }); toast('PIN updated ✔'); $('#st-pin').value = ''; } catch (e) { fail(e); }
+};
+A.disconnect = () => confirmModal('Disconnect this device?', 'You\'ll need to paste the Firebase config again (or use a device link).', 'Disconnect', () => { localStorage.removeItem('fq_cfg'); localStorage.removeItem('fq_pin'); sessionStorage.clear(); location.reload(); }, true);
+
+/* ============================ KID: HOME ============================ */
+function kidHome() {
+  const k = S.user, th = kidTheme(k);
+  const mine = S.quizzes.filter(q => q.status === 'published' && kidsOf(q).includes(k)).sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+  const done = [], todo = [];
+  mine.forEach(q => { const a = S.attempts[attId(q.id, k)]; (a?.status === 'completed' ? done : todo).push({ q, a }); });
+  done.sort((x, y) => y.a.completedAt - x.a.completedAt);
+  const ready = S.loaded.quizzes && S.loaded.attempts;
+  return topbar(`Hi, ${esc(kidName(k))}! 👋`, 'Ready for some fun?', k) + `<div class="max-w-xl mx-auto px-4 py-5 pb-16">${errBanner()}${!ready ? loading() : `
+    <h2 class="text-2xl font-black mb-3">📝 To Do <span class="text-slate-400 text-lg">(${todo.length})</span></h2>
+    ${todo.length ? todo.map(({ q, a }) => `<button onclick="A.startQuiz('${q.id}')" class="w-full text-left card mb-3 !p-5 flex items-center gap-4 active:scale-[.98] transition ring-2 ${th.ring}">
+        <div class="w-14 h-14 rounded-2xl bg-gradient-to-br ${th.bg} text-3xl flex items-center justify-center shadow">${a ? '⏳' : '🎯'}</div>
+        <div class="flex-1 min-w-0"><div class="text-xl font-black leading-tight">${esc(q.title)}</div><div class="text-sm font-bold text-slate-500">${q.questions.length} questions · ${fmtNum(totalMarks(q))} marks</div></div>
+        <span class="btn btn-primary btn-sm">${a ? 'Continue' : 'Start'} ▶</span></button>`).join('')
+      : `<div class="card text-center py-8 mb-3"><div class="text-5xl mb-2">🌈</div><p class="font-bold text-slate-500">Nothing to do right now.<br>New quizzes will pop up here!</p></div>`}
+    <h2 class="text-2xl font-black mt-8 mb-3">🏆 Completed <span class="text-slate-400 text-lg">(${done.length})</span></h2>
+    ${done.length ? done.map(({ q, a }) => `<button onclick="A.viewResult('${a.id}')" class="w-full text-left card mb-3 !p-4 flex items-center gap-4 active:scale-[.98] transition">
+        <div class="w-12 h-12 rounded-2xl ${a.percent >= 70 ? 'bg-emerald-100' : 'bg-amber-100'} text-2xl flex items-center justify-center">${a.percent >= 90 ? '🌟' : a.percent >= 70 ? '😄' : '💪'}</div>
+        <div class="flex-1 min-w-0"><div class="font-black leading-tight truncate">${esc(q.title)}</div><div class="text-xs font-bold text-slate-400">${fmtTime(a.completedAt)}</div></div>
+        <div class="text-right"><div class="font-black text-lg text-emerald-600">${fmtNum(a.score)}/${fmtNum(a.total)}</div><div class="text-xs font-extrabold text-slate-400">${a.percent}%</div></div></button>`).join('')
+      : `<div class="card text-center py-6 text-slate-400 font-bold">Finished quizzes will show up here.</div>`}`}</div>`;
+}
+A.viewResult = id => { S.attemptId = id; S.view = 'result'; render(true); window.scrollTo(0, 0); };
+A.startQuiz = async quizId => {
+  const quiz = getQuiz(quizId), k = S.user, id = attId(quizId, k); let a = S.attempts[id];
+  if (!quiz || !quiz.questions?.length) return toast('This quiz isn\'t ready yet', true);
+  if (a?.status === 'completed') return A.viewResult(id);
+  const startedAt = a?.startedAt || Date.now();
+  if (!a) { try { const data = { quizId, kidId: k, status: 'in_progress', startedAt, quizTitle: quiz.title }; S.attempts[id] = { id, ...data }; await setDoc(doc(db, 'attempts', id), data); } catch (e) { return fail(e); } }
+  let answers = {};
+  try { const d = JSON.parse(localStorage.getItem('fq_draft_' + id) || 'null'); if (d && d.startedAt === startedAt) answers = d.answers || {}; } catch {}
+  S.take = { quizId, id, idx: 0, answers, startedAt }; S.view = 'take'; render(true); window.scrollTo(0, 0);
+};
+
+/* ============================ KID: TAKE QUIZ ============================ */
+function takeView() {
+  const t = S.take, quiz = getQuiz(t.quizId); if (!quiz) { S.view = 'home'; return kidHome(); }
+  const qs = quiz.questions, q = qs[t.idx], n = qs.length, last = t.idx === n - 1, val = t.answers[q.id] ?? '';
+  const th = kidTheme(S.user);
+  return `<div class="max-w-xl mx-auto px-4 pt-4 pb-32 min-h-screen">
+    <div class="flex items-center gap-3 mb-3"><button class="btn btn-soft btn-sm" onclick="A.leave()">✕ Exit</button>
+      <div class="flex-1 text-center font-black text-slate-600">Question ${t.idx + 1} of ${n}</div><div class="w-16"></div></div>
+    <div class="h-4 rounded-full bg-slate-200 overflow-hidden mb-3"><div class="h-full rounded-full bg-gradient-to-r ${th.bg} transition-all duration-300" style="width:${(t.idx + 1) / n * 100}%"></div></div>
+    <div class="flex flex-wrap gap-1.5 mb-5 justify-center">${qs.map((x, i) => `<button onclick="A.jump(${i})" class="w-8 h-8 rounded-full text-xs font-extrabold ${i === t.idx ? 'bg-indigo-600 text-white scale-110' : (t.answers[x.id] ?? '') !== '' ? 'bg-emerald-200 text-emerald-800' : 'bg-white border-2 border-slate-200 text-slate-400'}">${i + 1}</button>`).join('')}</div>
+    <div class="card !p-6 mb-5"><div class="text-2xl sm:text-3xl font-extrabold leading-snug whitespace-pre-wrap break-words">${esc(q.text)}</div>
+      ${(Number(q.marks) || 1) !== 1 ? `<div class="mt-3"><span class="badge bg-indigo-50 text-indigo-600">${fmtNum(Number(q.marks))} marks</span></div>` : ''}</div>
+    ${q.type === 'mcq' ? `<div class="grid gap-3">${q.options.map((o, i) => `<button onclick="A.pick(${i})" class="text-left rounded-3xl border-4 p-4 flex items-center gap-4 text-xl font-bold transition active:scale-[.98] ${val === o ? 'border-indigo-500 bg-indigo-50 text-indigo-900' : 'border-white bg-white shadow-sm text-slate-700'}">
+        <span class="w-11 h-11 rounded-2xl flex items-center justify-center font-black flex-none ${val === o ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'}">${String.fromCharCode(65 + i)}</span><span class="break-words min-w-0">${esc(o)}</span></button>`).join('')}</div>`
+      : `<input id="tk-in" class="inp !text-3xl !py-5 text-center font-black" value="${esc(val)}" placeholder="Type your answer" autocomplete="off" autocapitalize="off" oninput="A.typeAns(this.value)">`}
+    <div class="fixed bottom-0 inset-x-0 z-30 bg-white/90 backdrop-blur border-t border-slate-100 p-3"><div class="max-w-xl mx-auto flex gap-3">
+      <button class="btn btn-soft flex-1 !py-4 text-lg" ${t.idx === 0 ? 'disabled' : ''} onclick="A.go(-1)">◀ Back</button>
+      ${last ? `<button class="btn btn-green flex-[2] !py-4 text-lg" onclick="A.askSubmit()">Submit ✅</button>` : `<button class="btn btn-primary flex-[2] !py-4 text-lg" onclick="A.go(1)">Next ▶</button>`}</div></div></div>`;
+}
+function saveDraft() { const t = S.take; try { localStorage.setItem('fq_draft_' + t.id, JSON.stringify({ startedAt: t.startedAt, answers: t.answers })); } catch {} }
+A.pick = i => { const t = S.take, q = getQuiz(t.quizId).questions[t.idx]; t.answers[q.id] = q.options[i]; saveDraft(); render(true); };
+A.typeAns = v => { const t = S.take, q = getQuiz(t.quizId).questions[t.idx]; t.answers[q.id] = v; saveDraft(); };
+A.go = d => { S.take.idx = Math.min(Math.max(S.take.idx + d, 0), getQuiz(S.take.quizId).questions.length - 1); render(true); window.scrollTo(0, 0); };
+A.jump = i => { S.take.idx = i; render(true); window.scrollTo(0, 0); };
+A.leave = () => confirmModal('Leave the quiz?', 'Your answers are saved on this device — you can continue later.', 'Leave', () => { S.view = 'home'; S.take = null; render(true); });
+A.askSubmit = () => {
+  const t = S.take, qs = getQuiz(t.quizId).questions, un = qs.filter(q => !String(t.answers[q.id] ?? '').trim()).length;
+  openModal(`<div class="text-center"><div class="text-5xl mb-2">🤔</div><h3 class="text-2xl font-black mb-2">Are you sure you want to submit all ${qs.length} answers?</h3>
+    ${un ? `<p class="font-bold text-amber-600 mb-3">You haven't answered ${un} question${un > 1 ? 's' : ''} yet.</p>` : '<p class="font-semibold text-slate-500 mb-3">You can\'t change them after this.</p>'}
+    <div class="flex gap-3"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Keep going</button><button class="btn btn-green flex-1" onclick="A.submit()">Yes, submit! 🚀</button></div></div>`);
+};
+A.submit = async () => {
+  A.closeModal();
+  const t = S.take, quiz = getQuiz(t.quizId), g = gradeQuiz(quiz, t.answers), now = Date.now();
+  const data = { quizId: quiz.id, kidId: S.user, quizTitle: quiz.title, status: 'completed', startedAt: t.startedAt, completedAt: now, timeTaken: now - t.startedAt, score: g.score, total: g.total, percent: g.percent, answers: g.rows };
+  S.attempts[t.id] = { id: t.id, ...data };
+  try { localStorage.removeItem('fq_draft_' + t.id); await setDoc(doc(db, 'attempts', t.id), data); } catch (e) { toast('Saved on screen, but couldn\'t sync — check internet', true); }
+  S.attemptId = t.id; S.take = null; S.view = 'result'; render(true); window.scrollTo(0, 0);
+  if (g.percent >= 70) confetti();
+};
+
+/* ============================ KID: RESULT ============================ */
+function resultView() {
+  const a = S.attempts[S.attemptId]; if (!a) { S.view = 'home'; return kidHome(); }
+  const p = a.percent, emoji = p >= 90 ? '🏆' : p >= 70 ? '🎉' : p >= 50 ? '😊' : '💪';
+  const msg = p === 100 ? 'PERFECT SCORE! You\'re a superstar!' : p >= 90 ? 'Outstanding work! 🌟' : p >= 70 ? 'Great job! Keep it up!' : p >= 50 ? 'Good effort — a bit more practice and you\'ll ace it!' : 'Nice try! Every mistake helps you learn. You\'ve got this!';
+  const wrong = a.answers.filter(r => !r.isCorrect).length;
+  return `<div class="max-w-xl mx-auto px-4 py-5 pb-16">
+    <div class="rounded-[2rem] bg-gradient-to-br ${p >= 70 ? 'from-emerald-400 to-teal-500' : 'from-amber-400 to-orange-500'} text-white text-center p-7 shadow-xl mb-5">
+      <div class="text-7xl mb-2">${emoji}</div><div class="text-5xl sm:text-6xl font-black">${fmtNum(a.score)} / ${fmtNum(a.total)}</div>
+      <div class="text-3xl font-black mt-1">${p}%!</div><p class="font-extrabold text-lg mt-3 text-white/95">${msg}</p>
+      <div class="text-xs font-bold text-white/80 mt-3">⏱ ${fmtDur(a.timeTaken)}</div></div>
+    <h3 class="font-black text-xl mb-3">${wrong ? `Let's review — ${wrong} to learn from 📖` : 'You got every question right! 🎯'}</h3>
+    ${reviewList(a, false)}
+    <button class="btn btn-primary w-full mt-4 !py-4 text-lg" onclick="S.view='home';render(true)">🏠 Back to my quizzes</button></div>`;
+}
+window.S = S;
+
+/* ============================ BOOT ============================ */
+(function boot() {
+  const p = new URLSearchParams(location.search);
+  if (p.get('cfg')) {
+    try {
+      const cfg = JSON.parse(decodeURIComponent(escape(atob(p.get('cfg').replace(/ /g, '+')))));
+      if (cfg.apiKey && cfg.projectId) localStorage.setItem('fq_cfg', JSON.stringify(cfg));
+      history.replaceState(null, '', location.pathname);
+    } catch (e) { console.error('Bad cfg link', e); }
+  }
+  let cfg = null; try { cfg = JSON.parse(localStorage.getItem('fq_cfg') || 'null'); } catch {}
+  if (!cfg && DEFAULT_CFG && DEFAULT_CFG.apiKey) { cfg = DEFAULT_CFG; localStorage.setItem('fq_cfg', JSON.stringify(cfg)); }
+  if (!cfg) { S.view = 'setup'; render(true); return; }
+  const u = sessionStorage.getItem('fq_user');
+  if (u === 'kid1' || u === 'kid2') { S.user = u; S.view = 'home'; }
+  else if (u === 'admin') { S.user = 'admin'; S.view = 'admin'; }
+  else S.view = 'landing';
+  startFirebase(cfg); render(true);
+})();
+</script>
+</body>
+</html>
