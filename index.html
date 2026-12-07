@@ -365,8 +365,8 @@ A.saveSetup = () => {
   S.view = 'landing'; startFirebase(cfg); render(true);
 };
 function landingView() {
-  const kidCard = k => { const t = kidTheme(k); return `<button onclick="A.loginKid('${k}')" class="text-left rounded-3xl p-5 bg-gradient-to-br ${t.bg} text-white shadow-lg active:scale-95 transition flex items-center gap-4">
-      <span class="text-5xl">${t.emoji}</span><span><span class="block text-2xl font-black">${esc(kidName(k))}</span><span class="block font-bold text-white/80 text-sm">Tap to start 🎯</span></span></button>`; };
+  const kidCard = k => { const t = kidTheme(k); return `<button onclick="A.tapKid('${k}')" class="text-left rounded-3xl p-5 bg-gradient-to-br ${t.bg} text-white shadow-lg active:scale-95 transition flex items-center gap-4">
+      <span class="text-5xl">${t.emoji}</span><span><span class="block text-2xl font-black">${esc(kidName(k))}</span><span class="block font-bold text-white/80 text-sm">${findKid(k)?.pinHash ? '🔒 Enter your PIN' : 'Tap to start 🎯'}</span></span></button>`; };
   return `<div class="min-h-screen flex flex-col items-center justify-center p-5"><div class="w-full max-w-md">
     <div class="text-center mb-7"><div class="text-6xl mb-2">🎓</div><h1 class="text-4xl font-black text-indigo-700">Family Quiz Time</h1><p class="text-slate-500 font-bold">Who's playing today?</p></div>
     ${errBanner()}
@@ -376,6 +376,27 @@ function landingView() {
     </div></div></div>`;
 }
 A.loginKid = k => { S.user = k; S.view = 'home'; sessionStorage.setItem('fq_user', k); render(true); window.scrollTo(0, 0); };
+A.tapKid = k => {
+  const kid = findKid(k); if (!kid?.pinHash) return A.loginKid(k);
+  const th = kidTheme(k); S.pinKid = k;
+  openModal(`<div class="text-center"><div class="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-br ${th.bg} text-5xl flex items-center justify-center shadow mb-3">${esc(th.emoji)}</div>
+    <h3 class="text-2xl font-black mb-1">Hi, ${esc(kid.name)}!</h3><p class="text-slate-500 font-semibold text-sm mb-4">Enter your 4-digit PIN</p>
+    <input id="kpin-in" type="password" inputmode="numeric" maxlength="4" autocomplete="off" class="inp text-center text-3xl tracking-[.7em] !py-4" oninput="A.kidPinInput(this)">
+    <div id="kpin-msg" class="text-rose-600 font-bold text-sm mt-3 min-h-[1.25rem]"></div>
+    <button class="btn btn-soft w-full mt-2" onclick="A.closeModal()">Back</button></div>`);
+  setTimeout(() => $('#kpin-in')?.focus(), 50);
+};
+A.kidPinInput = async el => {
+  el.value = el.value.replace(/\D/g, '').slice(0, 4);
+  if (el.value.length < 4) return;
+  const msg = $('#kpin-msg'), kid = findKid(S.pinKid);
+  if (Date.now() < (S.pinLock || 0)) { msg.textContent = 'Too many tries — please wait a moment.'; el.value = ''; return; }
+  if (kid && kid.pinHash === await hashPin(`kid:${kid.id}:${el.value}`)) { S.pinFails = 0; A.closeModal(); A.loginKid(kid.id); return; }
+  S.pinFails = (S.pinFails || 0) + 1;
+  if (S.pinFails >= 5) { S.pinLock = Date.now() + 30000; S.pinFails = 0; msg.textContent = 'Too many tries — wait 30 seconds.'; }
+  else msg.textContent = 'Oops, wrong PIN. Try again.';
+  el.classList.add('shake'); setTimeout(() => { el.classList.remove('shake'); el.value = ''; }, 350);
+};
 A.logout = () => { S.user = null; S.view = 'landing'; S.take = null; sessionStorage.removeItem('fq_user'); A.closeModal(); render(true); };
 A.askPin = () => {
   if (!localStorage.getItem('fq_pin') && S.loaded.settings && !S.settings.pinHash) {   // first ever use: create the PIN
@@ -612,10 +633,12 @@ function resultsByQuiz() {
 function kidsTab() {
   return `<div class="card !p-4"><h3 class="font-black text-lg mb-1">👧 Children</h3>
     <p class="text-sm font-semibold text-slate-500 mb-4">Rename, change the icon, or add another child. Changes show instantly on every device.</p>
-    ${getKids().map(k => `<div class="flex items-center gap-2 mb-3">
+    ${getKids().map(k => `<div class="rounded-2xl bg-slate-50 p-3 mb-3"><div class="flex items-center gap-2">
       <select class="inp !w-20 !px-2 !text-2xl" onchange="A.kidEmoji('${k.id}',this.value)">${KID_EMOJIS.map(e => `<option ${e === k.emoji ? 'selected' : ''}>${e}</option>`).join('')}</select>
       <input class="inp flex-1 min-w-0" value="${esc(k.name)}" maxlength="24" onchange="A.renameKid('${k.id}',this.value)">
-      <button class="btn btn-danger btn-sm" onclick="A.delKid('${k.id}')">🗑️</button></div>`).join('')}
+      <button class="btn btn-danger btn-sm" onclick="A.delKid('${k.id}')">🗑️</button></div>
+      <div class="flex items-center gap-2 mt-2 flex-wrap"><span class="badge ${k.pinHash ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}">${k.pinHash ? '🔒 PIN set' : '🔓 No PIN'}</span>
+        <button class="btn btn-soft btn-sm" onclick="A.setKidPin('${k.id}')">${k.pinHash ? 'Change PIN' : 'Set PIN'}</button>${k.pinHash ? `<button class="btn btn-soft btn-sm" onclick="A.clearKidPin('${k.id}')">Remove PIN</button>` : ''}</div></div>`).join('')}
     <button class="btn btn-primary w-full mt-1" onclick="A.addKid()">➕ Add another child</button>
     <p class="text-xs font-bold text-slate-400 mt-3">After adding a child, open a quiz → Edit → "Assigned to" to include them. Assigning the <b>same quiz</b> to several children lets you compare their answers.</p></div>`;
 }
@@ -736,6 +759,19 @@ async function saveKids(list, msg) {
 }
 A.renameKid = (id, v) => { const name = v.trim(); if (!name) return render(true); saveKids(getKids().map(k => k.id === id ? { ...k, name } : k), 'Name saved ✔'); };
 A.kidEmoji = (id, emoji) => saveKids(getKids().map(k => k.id === id ? { ...k, emoji } : k));
+A.setKidPin = id => {
+  const k = findKid(id); if (!k) return;
+  openModal(`<h3 class="text-xl font-black mb-1">PIN for ${esc(k.name)}</h3><p class="text-sm font-semibold text-slate-500 mb-3">Choose 4 digits and tell ${esc(k.name)}. If they forget, set a new one here.</p>
+    <input id="kp-new" type="password" inputmode="numeric" maxlength="4" autocomplete="off" class="inp text-center text-3xl tracking-[.7em] !py-4" oninput="this.value=this.value.replace(/\\D/g,'')">
+    <div class="flex gap-3 mt-4"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.saveKidPin('${id}')">Save PIN</button></div>`);
+  setTimeout(() => $('#kp-new')?.focus(), 50);
+};
+A.saveKidPin = async id => {
+  const p = $('#kp-new').value; if (!/^\d{4}$/.test(p)) return toast('PIN must be 4 digits', true);
+  const h = await hashPin(`kid:${id}:${p}`); A.closeModal();
+  saveKids(getKids().map(k => k.id === id ? { ...k, pinHash: h } : k), 'PIN saved 🔒');
+};
+A.clearKidPin = id => saveKids(getKids().map(k => { if (k.id !== id) return k; const { pinHash, ...rest } = k; return rest; }), 'PIN removed');
 A.addKid = () => {
   const list = getKids(); if (list.length >= 8) return toast('Up to 8 children', true);
   saveKids([...list, { id: 'k' + uid(), name: 'Child ' + (list.length + 1), emoji: KID_EMOJIS[list.length % KID_EMOJIS.length] }], 'Child added 🎉');
@@ -871,7 +907,7 @@ window.S = S;
   if (!cfg && DEFAULT_CFG && DEFAULT_CFG.apiKey) { cfg = DEFAULT_CFG; localStorage.setItem('fq_cfg', JSON.stringify(cfg)); }
   if (!cfg) { S.view = 'setup'; render(true); return; }
   const u = sessionStorage.getItem('fq_user');
-  if (u === 'kid1' || u === 'kid2') { S.user = u; S.view = 'home'; }
+  if (u && u !== 'admin') { S.user = u; S.view = 'home'; }
   else if (u === 'admin') { S.user = 'admin'; S.view = 'admin'; }
   else S.view = 'landing';
   startFirebase(cfg); render(true);
