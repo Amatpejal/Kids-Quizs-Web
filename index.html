@@ -101,16 +101,36 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
 const norm = s => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-const kidName = k => (S.settings[k + 'Name'] || (k === 'kid1' ? 'Kid 1' : 'Kid 2')).trim();
-const assignLabel = a => a === 'both' ? 'Both kids' : kidName(a);
-const kidsOf = q => q.assignedTo === 'both' ? ['kid1', 'kid2'] : [q.assignedTo];
+const getKids = () => {
+  const k = S.settings.kids;
+  if (Array.isArray(k) && k.length) return k;
+  return [{ id: 'kid1', name: S.settings.kid1Name || 'Kid 1', emoji: '🦄' }, { id: 'kid2', name: S.settings.kid2Name || 'Kid 2', emoji: '🚀' }];
+};
+const findKid = id => getKids().find(k => k.id === id);
+const kidName = id => (findKid(id)?.name || 'Child').trim();
+const kidIdx = id => Math.max(0, getKids().findIndex(k => k.id === id));
+const kidsOf = q => {
+  const ids = Array.isArray(q.assignees) ? q.assignees : q.assignedTo === 'both' ? ['kid1', 'kid2'] : q.assignedTo ? [q.assignedTo] : [];
+  return ids.filter(id => findKid(id));
+};
+const assignLabel = q => { const ks = kidsOf(q); return !ks.length ? 'Nobody yet' : (ks.length === getKids().length && ks.length > 1) ? 'Everyone' : ks.map(kidName).join(' & '); };
 const getQuiz = id => S.quizzes.find(q => q.id === id);
 const attId = (qid, kid) => `${qid}_${kid}`;
 const totalMarks = q => (q.questions || []).reduce((s, x) => s + (Number(x.marks) || 1), 0);
 const fmtTime = ms => ms ? new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); const m = Math.floor(s / 60); return m ? `${m} min ${s % 60} s` : `${s} s`; };
 const fmtNum = n => Number.isInteger(n) ? n : Math.round(n * 100) / 100;
-const kidTheme = k => k === 'kid1' ? { bg: 'from-sky-400 to-indigo-500', emoji: '🦄', ring: 'ring-sky-200' } : { bg: 'from-pink-400 to-orange-400', emoji: '🚀', ring: 'ring-pink-200' };
+const KID_EMOJIS = ['🦄', '🚀', '🐼', '🦊', '🐯', '🐬', '🦋', '🌈', '⚽', '🎨'];
+const THEMES = [
+  { bg: 'from-sky-400 to-indigo-500', ring: 'ring-sky-200' }, { bg: 'from-pink-400 to-orange-400', ring: 'ring-pink-200' },
+  { bg: 'from-emerald-400 to-teal-500', ring: 'ring-emerald-200' }, { bg: 'from-violet-400 to-fuchsia-500', ring: 'ring-violet-200' },
+  { bg: 'from-amber-400 to-red-400', ring: 'ring-amber-200' }, { bg: 'from-cyan-400 to-blue-500', ring: 'ring-cyan-200' }
+];
+const kidTheme = id => ({ ...THEMES[kidIdx(id) % THEMES.length], emoji: findKid(id)?.emoji || '🙂' });
+const assignPicker = (name, sel, onch) => `<div class="grid grid-cols-2 gap-2">${getKids().map(k => `<label class="cursor-pointer"><input type="checkbox" name="${name}" value="${k.id}" class="peer hidden" ${sel.includes(k.id) ? 'checked' : ''} ${onch ? `onchange="${onch}"` : ''}>
+  <div class="flex items-center gap-2 rounded-2xl border-2 border-slate-200 py-2.5 px-3 font-extrabold text-sm peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:text-indigo-700"><span class="text-xl">${esc(k.emoji || '🙂')}</span><span class="truncate">${esc(k.name)}</span></div></label>`).join('')}</div>`;
+const pickedIds = name => [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(x => x.value);
+const fmtMS = ms => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
 function toast(msg, bad) {
   const t = $('#toast');
@@ -300,6 +320,7 @@ function softRender() {
 }
 function render() {
   const app = $('#app');
+  if (S.user && S.user !== 'admin' && S.loaded.settings && !findKid(S.user)) { S.user = null; S.view = 'landing'; sessionStorage.removeItem('fq_user'); }
   if (S.view === 'setup') app.innerHTML = setupView();
   else if (!S.user) app.innerHTML = landingView();
   else if (S.user === 'admin') app.innerHTML = S.view === 'editor' ? editorView() : S.view === 'bulk' ? bulkView() : adminView();
@@ -349,7 +370,7 @@ function landingView() {
   return `<div class="min-h-screen flex flex-col items-center justify-center p-5"><div class="w-full max-w-md">
     <div class="text-center mb-7"><div class="text-6xl mb-2">🎓</div><h1 class="text-4xl font-black text-indigo-700">Family Quiz Time</h1><p class="text-slate-500 font-bold">Who's playing today?</p></div>
     ${errBanner()}
-    <div class="grid gap-4">${kidCard('kid1')}${kidCard('kid2')}
+    <div class="grid gap-4">${S.loaded.settings || S.error ? getKids().map(k => kidCard(k.id)).join('') : loading()}
       <button onclick="A.askPin()" class="text-left rounded-3xl p-4 bg-white border-2 border-slate-200 shadow-sm active:scale-95 transition flex items-center gap-4">
         <span class="text-4xl">🔐</span><span><span class="block text-xl font-black text-slate-700">Parent (Admin)</span><span class="block font-bold text-slate-400 text-sm">PIN required</span></span></button>
     </div></div></div>`;
@@ -388,10 +409,10 @@ A.pinInput = async el => {
 
 /* ============================ ADMIN: SHELL ============================ */
 function adminView() {
-  const tabs = [['quizzes', '📚 Quizzes'], ['results', '📊 Results'], ['settings', '⚙️ Settings']];
+  const tabs = [['quizzes', '📚 Quizzes'], ['results', '📊 Results'], ['kids', '👧 Kids'], ['settings', '⚙️ Settings']];
   return topbar('Parent Dashboard', 'Manage quizzes &amp; track progress') + `<div class="max-w-3xl mx-auto px-4 py-4 pb-24">
     <div class="flex gap-2 mb-4 overflow-x-auto">${tabs.map(([k, l]) => `<button onclick="A.tab('${k}')" class="btn btn-sm ${S.tab === k ? 'btn-primary' : 'btn-soft'} whitespace-nowrap">${l}</button>`).join('')}</div>
-    ${errBanner()}${!S.loaded.quizzes ? loading() : S.tab === 'quizzes' ? quizzesTab() : S.tab === 'results' ? resultsTab() : settingsTab()}</div>`;
+    ${errBanner()}${!S.loaded.quizzes ? loading() : S.tab === 'quizzes' ? quizzesTab() : S.tab === 'results' ? resultsTab() : S.tab === 'kids' ? kidsTab() : settingsTab()}</div>`;
 }
 A.tab = t => { S.tab = t; render(true); };
 
@@ -402,7 +423,7 @@ function quizzesTab() {
     (list.length ? list.map(q => `<div class="card mb-3">
       <div class="flex items-start gap-3"><div class="flex-1 min-w-0">
         <div class="font-black text-lg leading-tight">${esc(q.title)}</div>
-        <div class="text-sm font-bold text-slate-500 mt-1">👤 ${esc(assignLabel(q.assignedTo))} · ${(q.questions || []).length} questions · ${fmtNum(totalMarks(q))} marks</div>
+        <div class="text-sm font-bold text-slate-500 mt-1">👤 ${esc(assignLabel(q))} ·${(q.questions || []).length} questions · ${fmtNum(totalMarks(q))} marks</div>
         <div class="mt-2">${badge(q.status)}</div></div>
         <div class="flex flex-col items-center gap-1"><div class="switch ${q.status === 'published' ? 'on' : ''} cursor-pointer" onclick="A.togglePublish('${q.id}')"></div><div class="text-[10px] font-extrabold text-slate-400">${q.status === 'published' ? 'LIVE' : 'HIDDEN'}</div></div></div>
       <div class="flex gap-2 mt-3"><button class="btn btn-soft btn-sm flex-1" onclick="A.openQuiz('${q.id}')">✏️ Edit questions</button>
@@ -411,16 +432,15 @@ function quizzesTab() {
 }
 A.newQuiz = () => openModal(`<h3 class="text-2xl font-black mb-4">New Quiz</h3>
   <label class="lbl">Quiz name</label><input id="nq-title" class="inp" placeholder="e.g. Standard 2 Math - Set 1">
-  <label class="lbl mt-4">Assign to</label>
-  <div class="grid grid-cols-3 gap-2">${['kid1', 'kid2', 'both'].map((v, i) => `<label class="cursor-pointer"><input type="radio" name="nq-as" value="${v}" class="peer hidden" ${i === 2 ? 'checked' : ''}>
-    <div class="text-center rounded-2xl border-2 border-slate-200 py-3 px-1 font-extrabold text-sm peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:text-indigo-700">${esc(assignLabel(v))}</div></label>`).join('')}</div>
+  <label class="lbl mt-4">Assign to <span class="font-semibold text-slate-400">(pick one or more — same quiz lets you compare results)</span></label>
+  ${assignPicker('nq-as', getKids().map(k => k.id), '')}
   <p class="text-xs font-bold text-slate-400 mt-3">New quizzes start as <b>Draft</b> — kids can't see them until you publish.</p>
   <div class="flex gap-3 mt-5"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.createQuiz()">Create</button></div>`);
 A.createQuiz = async () => {
   const title = $('#nq-title').value.trim(); if (!title) return toast('Please enter a quiz name', true);
-  const assignedTo = document.querySelector('input[name=nq-as]:checked').value;
+  const assignees = pickedIds('nq-as'); if (!assignees.length) return toast('Pick at least one child', true);
   const id = doc(collection(db, 'quizzes')).id;
-  try { await setDoc(doc(db, 'quizzes', id), { title, assignedTo, status: 'draft', questions: [], createdAt: Date.now() }); } catch (e) { return fail(e); }
+  try { await setDoc(doc(db, 'quizzes', id), { title, assignees, status: 'draft', questions: [], createdAt: Date.now() }); } catch (e) { return fail(e); }
   A.closeModal(); S.quizId = id; S.view = 'editor'; render(true);
 };
 A.togglePublish = async id => {
@@ -447,7 +467,7 @@ function editorView() {
     <div class="card mb-4">
       <label class="lbl">Quiz name</label><input id="ed-title" class="inp" value="${esc(q.title)}" onchange="A.saveMeta()">
       <label class="lbl mt-3">Assigned to</label>
-      <select id="ed-as" class="inp" onchange="A.saveMeta()">${['kid1', 'kid2', 'both'].map(v => `<option value="${v}" ${q.assignedTo === v ? 'selected' : ''}>${esc(assignLabel(v))}</option>`).join('')}</select>
+      ${assignPicker('ed-as', kidsOf(q), 'A.saveMeta()')}
       <div class="mt-4 flex items-center gap-3 rounded-2xl p-3 ${pub ? 'bg-emerald-50' : 'bg-amber-50'}">
         <div class="flex-1"><div class="font-black">${pub ? '✅ Published' : '📝 Draft'} — Publish / Notify Ready</div>
         <div class="text-xs font-bold text-slate-500">${pub ? 'Kids can see and take this quiz now.' : 'Hidden from kids. Flip the switch when all questions are added.'}</div></div>
@@ -468,7 +488,8 @@ function editorView() {
 A.saveMeta = async () => {
   const q = getQuiz(S.quizId); if (!q) return;
   const title = $('#ed-title').value.trim() || q.title;
-  try { await updateDoc(doc(db, 'quizzes', q.id), { title, assignedTo: $('#ed-as').value }); toast('Saved'); } catch (e) { fail(e); }
+  const assignees = pickedIds('ed-as'); if (!assignees.length) { toast('Pick at least one child', true); return render(true); }
+  try { await updateDoc(doc(db, 'quizzes', q.id), { title, assignees }); toast('Saved'); } catch (e) { fail(e); }
 };
 A.delQ = i => confirmModal('Delete question?', 'This can\'t be undone.', 'Delete', async () => {
   const q = getQuiz(S.quizId), qs = [...q.questions]; qs.splice(i, 1);
@@ -574,7 +595,7 @@ A.saveParsed = async () => {
 };
 
 /* ============================ ADMIN: RESULTS ============================ */
-function resultsTab() {
+function resultsByQuiz() {
   const list = [...S.quizzes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   if (!list.length) return `<div class="card text-center py-10 text-slate-400 font-bold">No quizzes yet.</div>`;
   return list.map(q => `<div class="card mb-3 !p-4"><div class="flex items-center gap-2 mb-2"><div class="font-black flex-1 min-w-0 truncate">${esc(q.title)}</div>${q.status === 'draft' ? badge('draft') : ''}</div>
@@ -587,6 +608,96 @@ function resultsTab() {
           : st === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}</div>`;
     }).join('')}</div>`).join('');
 }
+/* ---- Kids tab ---- */
+function kidsTab() {
+  return `<div class="card !p-4"><h3 class="font-black text-lg mb-1">👧 Children</h3>
+    <p class="text-sm font-semibold text-slate-500 mb-4">Rename, change the icon, or add another child. Changes show instantly on every device.</p>
+    ${getKids().map(k => `<div class="flex items-center gap-2 mb-3">
+      <select class="inp !w-20 !px-2 !text-2xl" onchange="A.kidEmoji('${k.id}',this.value)">${KID_EMOJIS.map(e => `<option ${e === k.emoji ? 'selected' : ''}>${e}</option>`).join('')}</select>
+      <input class="inp flex-1 min-w-0" value="${esc(k.name)}" maxlength="24" onchange="A.renameKid('${k.id}',this.value)">
+      <button class="btn btn-danger btn-sm" onclick="A.delKid('${k.id}')">🗑️</button></div>`).join('')}
+    <button class="btn btn-primary w-full mt-1" onclick="A.addKid()">➕ Add another child</button>
+    <p class="text-xs font-bold text-slate-400 mt-3">After adding a child, open a quiz → Edit → "Assigned to" to include them. Assigning the <b>same quiz</b> to several children lets you compare their answers.</p></div>`;
+}
+
+/* ---- Results: by child / by quiz / compare ---- */
+const statTile = (label, value, cls = 'text-slate-800') => `<div class="rounded-2xl bg-slate-50 py-2 px-1"><div class="text-lg font-black ${cls}">${value}</div><div class="text-[10px] font-extrabold text-slate-400 uppercase tracking-wide">${label}</div></div>`;
+function resultsTab() {
+  const sub = S.rsub || 'overview';
+  const tabs = [['overview', '👥 By child'], ['quiz', '📋 By quiz'], ['compare', '⚖️ Compare']];
+  const head = `<div class="flex gap-2 mb-4 overflow-x-auto">${tabs.map(([k, l]) => `<button onclick="A.rsub('${k}')" class="btn btn-sm ${sub === k ? 'bg-slate-800 text-white' : 'btn-soft'} whitespace-nowrap">${l}</button>`).join('')}</div>`;
+  if (!S.loaded.attempts) return head + loading();
+  return head + (sub === 'overview' ? (S.rkid && findKid(S.rkid) ? kidDetail(S.rkid) : overviewTab()) : sub === 'quiz' ? resultsByQuiz() : compareTab());
+}
+A.rsub = k => { S.rsub = k; S.rkid = null; render(true); };
+A.rkid = id => { S.rkid = id; render(true); window.scrollTo(0, 0); };
+function kidStats(id) {
+  const all = Object.values(S.attempts).filter(a => a.kidId === id && getQuiz(a.quizId));
+  const atts = all.filter(a => a.status === 'completed').sort((x, y) => y.completedAt - x.completedAt), done = atts.length;
+  const todo = S.quizzes.filter(q => q.status === 'published' && kidsOf(q).includes(id) && !S.attempts[attId(q.id, id)]).length;
+  return {
+    atts, done, todo, inprog: all.filter(a => a.status === 'in_progress').length,
+    avg: done ? Math.round(atts.reduce((s, a) => s + a.percent, 0) / done) : null,
+    best: done ? Math.max(...atts.map(a => a.percent)) : null,
+    avgTime: done ? atts.reduce((s, a) => s + (a.timeTaken || 0), 0) / done : null
+  };
+}
+function statGrid(st) {
+  return `<div class="grid grid-cols-3 gap-2 text-center">${statTile('Done', st.done)}${statTile('Average', st.avg === null ? '—' : st.avg + '%', 'text-emerald-600')}${statTile('Best', st.best === null ? '—' : st.best + '%', 'text-indigo-600')}
+    ${statTile('In progress', st.inprog, 'text-amber-600')}${statTile('To do', st.todo)}${statTile('Avg time m:s', st.avgTime === null ? '—' : fmtMS(st.avgTime))}</div>`;
+}
+function overviewTab() {
+  return `<div class="grid gap-3 sm:grid-cols-2">${getKids().map(k => {
+    const st = kidStats(k.id), th = kidTheme(k.id);
+    return `<button onclick="A.rkid('${k.id}')" class="text-left card !p-4 active:scale-[.98] transition">
+      <div class="flex items-center gap-3 mb-3"><div class="w-12 h-12 rounded-2xl bg-gradient-to-br ${th.bg} text-2xl flex items-center justify-center shadow">${esc(th.emoji)}</div>
+        <div class="flex-1 min-w-0"><div class="font-black text-lg truncate">${esc(k.name)}</div><div class="text-xs font-bold text-slate-400">Tap for full history ›</div></div></div>${statGrid(st)}</button>`;
+  }).join('')}</div>`;
+}
+function kidDetail(id) {
+  const k = findKid(id), st = kidStats(id), th = kidTheme(id), trend = [...st.atts].reverse().slice(-12);
+  const rows = S.quizzes.filter(q => kidsOf(q).includes(id) && (q.status === 'published' || S.attempts[attId(q.id, id)])).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return `<button class="btn btn-soft btn-sm mb-3" onclick="A.rkid(null)">← All children</button>
+    <div class="card mb-4 !p-4"><div class="flex items-center gap-3 mb-3"><div class="w-12 h-12 rounded-2xl bg-gradient-to-br ${th.bg} text-2xl flex items-center justify-center shadow">${esc(th.emoji)}</div><div class="font-black text-xl truncate">${esc(k.name)}</div></div>${statGrid(st)}
+      ${trend.length ? `<div class="mt-4"><div class="text-xs font-extrabold text-slate-400 mb-1">SCORE TREND (oldest → newest)</div><div class="flex gap-1.5">${trend.map(a => `<div class="flex-1 flex flex-col items-center" title="${esc(a.quizTitle)}"><div class="h-20 w-full flex items-end"><div class="w-full rounded-t-lg bg-gradient-to-t ${th.bg}" style="height:${Math.max(a.percent, 4)}%"></div></div><div class="text-[10px] font-extrabold text-slate-500 mt-0.5">${a.percent}%</div></div>`).join('')}</div></div>` : ''}</div>
+    <h3 class="font-black text-lg mb-2">All quizzes</h3>
+    ${rows.length ? rows.map(q => {
+      const a = S.attempts[attId(q.id, id)], s = a ? a.status : 'not_started';
+      return `<div class="card mb-2 !p-3 ${s === 'completed' ? 'cursor-pointer hover:bg-emerald-50' : ''}" ${s === 'completed' ? `onclick="A.detail('${a.id}')"` : ''}>
+        <div class="flex items-center gap-2 flex-wrap"><div class="font-extrabold flex-1 min-w-0 truncate">${esc(q.title)}</div>${badge(s)}${a ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">↺ Reset</button>` : ''}</div>
+        ${s === 'completed' ? `<div class="mt-2 text-sm font-bold text-slate-600 flex flex-wrap gap-x-4 gap-y-1"><span class="text-emerald-700 font-black">${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%</span><span>⏱ ${fmtDur(a.timeTaken)}</span><span>🗓 ${fmtTime(a.completedAt)}</span><span class="text-indigo-600">View breakdown ›</span></div>`
+          : s === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}</div>`;
+    }).join('') : `<div class="card text-center py-6 text-slate-400 font-bold">No quizzes assigned yet.</div>`}`;
+}
+function compareTab() {
+  const groups = S.quizzes.map(q => ({ q, atts: kidsOf(q).map(k => S.attempts[attId(q.id, k)]).filter(a => a?.status === 'completed') }))
+    .filter(g => g.atts.length >= 2).sort((a, b) => (b.q.createdAt || 0) - (a.q.createdAt || 0));
+  if (!groups.length) return `<div class="card text-center py-10"><div class="text-5xl mb-2">⚖️</div><p class="font-bold text-slate-500">Comparisons appear once two or more children have completed the <b>same quiz</b>.<br><span class="text-sm">Tip: open a quiz → Edit → tick several children under "Assigned to".</span></p></div>`;
+  return groups.map(g => compareCard(g.q, g.atts)).join('');
+}
+function compareCard(q, atts) {
+  const sorted = [...atts].sort((a, b) => b.percent - a.percent || (a.timeTaken || 0) - (b.timeTaken || 0));
+  const unique = sorted.filter(a => a.percent === sorted[0].percent).length === 1;
+  const find = (a, qid) => (a.answers || []).find(r => r.qid === qid);
+  let allR = 0, allW = 0, split = 0;
+  const rows = q.questions.map((qq, i) => {
+    const rs = sorted.map(a => find(a, qq.id)), known = rs.filter(Boolean).map(r => r.isCorrect);
+    const same = known.length > 0 && known.every(x => x === known[0]);
+    if (known.length) { if (!same) split++; else if (known[0]) allR++; else allW++; }
+    const t = qq.text.length > 80 ? qq.text.slice(0, 80) + '…' : qq.text;
+    return `<tr class="border-t border-slate-100 ${known.length > 1 && !same ? 'bg-amber-50' : ''}"><td class="py-2 pr-2 font-black text-slate-400 align-top">${i + 1}</td>
+      <td class="py-2 pr-3 align-top min-w-[9rem] max-w-[14rem] font-semibold">${esc(t)}</td><td class="py-2 pr-3 align-top font-bold text-emerald-700 whitespace-nowrap">${esc(qq.answer)}</td>
+      ${rs.map(r => `<td class="py-2 pr-3 align-top whitespace-nowrap">${r ? `<span class="font-bold ${r.isCorrect ? 'text-emerald-700' : 'text-rose-600'}">${r.isCorrect ? '✅' : '❌'} ${r.given ? esc(String(r.given).slice(0, 20)) : '<i class="text-slate-400">blank</i>'}</span>` : '—'}</td>`).join('')}</tr>`;
+  }).join('');
+  return `<div class="card mb-4 !p-4"><div class="font-black text-lg mb-3">${esc(q.title)}</div>
+    ${sorted.map((a, i) => { const th = kidTheme(a.kidId); return `<div class="mb-3"><div class="flex items-center gap-2 text-sm font-extrabold"><span>${unique && i === 0 ? '👑' : esc(th.emoji)}</span><span class="flex-1 truncate">${esc(kidName(a.kidId))}</span><span class="text-emerald-700">${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%</span><span class="text-slate-400 text-xs">⏱ ${fmtDur(a.timeTaken)}</span></div>
+      <div class="h-3 rounded-full bg-slate-100 overflow-hidden mt-1"><div class="h-full rounded-full bg-gradient-to-r ${th.bg}" style="width:${a.percent}%"></div></div></div>`; }).join('')}
+    <div class="flex flex-wrap gap-2 my-3 text-xs font-extrabold"><span class="badge bg-emerald-100 text-emerald-700">🤝 All correct: ${allR}</span><span class="badge bg-amber-100 text-amber-700">⚠️ Different: ${split}</span><span class="badge bg-rose-100 text-rose-700">❌ All wrong: ${allW}</span></div>
+    <div class="overflow-x-auto -mx-1 px-1"><table class="min-w-full text-sm"><thead><tr class="text-xs font-extrabold text-slate-500"><th class="pb-2 pr-2 text-left">#</th><th class="pb-2 pr-3 text-left">Question</th><th class="pb-2 pr-3 text-left">Answer</th>
+      ${sorted.map(a => `<th class="pb-2 pr-3 text-left whitespace-nowrap">${esc(kidTheme(a.kidId).emoji)} ${esc(kidName(a.kidId))}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="text-xs font-bold text-slate-400 mt-2">Highlighted rows = children answered differently.</p></div>`;
+}
+
 A.detail = id => {
   const a = S.attempts[id]; if (!a) return;
   openModal(`<div class="flex items-start gap-2 mb-3"><div class="flex-1"><h3 class="text-xl font-black leading-tight">${esc(a.quizTitle || 'Quiz')}</h3><div class="text-sm font-bold text-slate-500">${esc(kidName(a.kidId))}</div></div><button class="btn btn-soft btn-sm" onclick="A.closeModal()">✕</button></div>
@@ -610,11 +721,7 @@ function reviewList(a, admin) {
 
 /* ============================ ADMIN: SETTINGS ============================ */
 function settingsTab() {
-  return `<div class="card mb-4"><h3 class="font-black text-lg mb-3">👧 Kids' names</h3>
-    <label class="lbl">Kid 1</label><input id="st-k1" class="inp" value="${esc(kidName('kid1'))}">
-    <label class="lbl mt-3">Kid 2</label><input id="st-k2" class="inp" value="${esc(kidName('kid2'))}">
-    <button class="btn btn-primary w-full mt-4" onclick="A.saveNames()">Save names</button></div>
-  <div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
+  return `<div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
     <p class="text-sm font-semibold text-slate-500 mb-3">Open this link once on each tablet — it saves the Firebase connection automatically (your PIN is <b>not</b> included). The app must be hosted at a web address for tablets to open it.</p>
     <button class="btn btn-green w-full" onclick="A.makeLink()">Generate device link</button><div id="st-link" class="mt-3"></div></div>
   <div class="card mb-4"><h3 class="font-black text-lg mb-3">🔐 Change PIN</h3>
@@ -624,9 +731,24 @@ function settingsTab() {
     <button class="btn btn-danger w-full" onclick="A.disconnect()">Disconnect &amp; clear setup on this device</button>
     <p class="text-xs font-bold text-slate-400 mt-2">Your quizzes stay safe in Firebase. Reminder: Firestore "test mode" rules expire after 30 days — see the notes at the top of index.html to make them permanent.</p></div>`;
 }
-A.saveNames = async () => {
-  const k1 = $('#st-k1').value.trim() || 'Kid 1', k2 = $('#st-k2').value.trim() || 'Kid 2';
-  try { await setDoc(doc(db, 'settings', 'main'), { kid1Name: k1, kid2Name: k2 }, { merge: true }); toast('Names saved ✔'); } catch (e) { fail(e); }
+async function saveKids(list, msg) {
+  try { await setDoc(doc(db, 'settings', 'main'), { kids: list }, { merge: true }); if (msg) toast(msg); } catch (e) { fail(e); }
+}
+A.renameKid = (id, v) => { const name = v.trim(); if (!name) return render(true); saveKids(getKids().map(k => k.id === id ? { ...k, name } : k), 'Name saved ✔'); };
+A.kidEmoji = (id, emoji) => saveKids(getKids().map(k => k.id === id ? { ...k, emoji } : k));
+A.addKid = () => {
+  const list = getKids(); if (list.length >= 8) return toast('Up to 8 children', true);
+  saveKids([...list, { id: 'k' + uid(), name: 'Child ' + (list.length + 1), emoji: KID_EMOJIS[list.length % KID_EMOJIS.length] }], 'Child added 🎉');
+};
+A.delKid = id => {
+  const k = findKid(id); if (!k) return;
+  if (getKids().length <= 1) return toast('Keep at least one child', true);
+  confirmModal('Remove ' + esc(k.name) + '?', 'Their results will be deleted and they\'ll disappear from every quiz. This can\'t be undone.', 'Remove', async () => {
+    try {
+      for (const a of Object.values(S.attempts)) if (a.kidId === id) await deleteDoc(doc(db, 'attempts', a.id));
+    } catch (e) { return fail(e); }
+    saveKids(getKids().filter(x => x.id !== id), 'Removed');
+  }, true);
 };
 A.makeLink = () => {
   const cfg = localStorage.getItem('fq_cfg'); if (!cfg) return toast('No config found on this device', true);
