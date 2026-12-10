@@ -302,6 +302,10 @@ function startFirebase(cfg) {
       S.attempts = {}; snap.docs.forEach(d => S.attempts[d.id] = { id: d.id, ...d.data() });
       S.loaded.attempts = true; softRender();
     }, fail);
+    onSnapshot(collection(db, 'history'), snap => {
+      S.history = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+      softRender();
+    }, () => {});
     onSnapshot(doc(db, 'settings', 'main'), snap => {
       S.settings = snap.exists() ? snap.data() : {}; S.loaded.settings = true;
       const lp = localStorage.getItem('fq_pin');
@@ -474,6 +478,7 @@ A.delQuiz = id => confirmModal('Delete this quiz?', 'This also removes all its q
   try {
     await deleteDoc(doc(db, 'quizzes', id));
     for (const a of Object.values(S.attempts)) if (a.quizId === id) await deleteDoc(doc(db, 'attempts', a.id));
+    for (const h of (S.history || [])) if (h.quizId === id) await deleteDoc(doc(db, 'history', h.id));
   } catch (e) { fail(e); }
 }, true);
 A.openQuiz = id => { S.quizId = id; S.view = 'editor'; render(true); window.scrollTo(0, 0); };
@@ -624,9 +629,9 @@ function resultsByQuiz() {
       const a = S.attempts[attId(q.id, k)], st = a ? a.status : 'not_started', th = kidTheme(k);
       return `<div class="rounded-2xl bg-slate-50 p-3 mb-2 last:mb-0 ${st === 'completed' ? 'cursor-pointer hover:bg-emerald-50' : ''}" ${st === 'completed' ? `onclick="A.detail('${a.id}')"` : ''}>
         <div class="flex items-center gap-2 flex-wrap"><span class="text-xl">${th.emoji}</span><span class="font-extrabold flex-1">${esc(kidName(k))}</span>${badge(st)}
-          ${a ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">↺ Reset</button>` : ''}</div>
+          ${a ? `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">🔄 Allow retake</button>` : ''}</div>
         ${st === 'completed' ? `<div class="mt-2 text-sm font-bold text-slate-600 flex flex-wrap gap-x-4 gap-y-1"><span class="text-emerald-700 font-black">${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%</span><span>⏱ ${fmtDur(a.timeTaken)}</span><span>🗓 ${fmtTime(a.completedAt)}</span><span class="text-indigo-600">View breakdown ›</span></div>`
-          : st === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}</div>`;
+          : st === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}${histBlock(q.id, k)}</div>`;
     }).join('')}</div>`).join('');
 }
 /* ---- Kids tab ---- */
@@ -687,9 +692,9 @@ function kidDetail(id) {
     ${rows.length ? rows.map(q => {
       const a = S.attempts[attId(q.id, id)], s = a ? a.status : 'not_started';
       return `<div class="card mb-2 !p-3 ${s === 'completed' ? 'cursor-pointer hover:bg-emerald-50' : ''}" ${s === 'completed' ? `onclick="A.detail('${a.id}')"` : ''}>
-        <div class="flex items-center gap-2 flex-wrap"><div class="font-extrabold flex-1 min-w-0 truncate">${esc(q.title)}</div>${badge(s)}${a ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">↺ Reset</button>` : ''}</div>
+        <div class="flex items-center gap-2 flex-wrap"><div class="font-extrabold flex-1 min-w-0 truncate">${esc(q.title)}</div>${badge(s)}${a ? `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();A.resetAttempt('${a.id}')">🔄 Allow retake</button>` : ''}</div>
         ${s === 'completed' ? `<div class="mt-2 text-sm font-bold text-slate-600 flex flex-wrap gap-x-4 gap-y-1"><span class="text-emerald-700 font-black">${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%</span><span>⏱ ${fmtDur(a.timeTaken)}</span><span>🗓 ${fmtTime(a.completedAt)}</span><span class="text-indigo-600">View breakdown ›</span></div>`
-          : s === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}</div>`;
+          : s === 'in_progress' ? `<div class="mt-1 text-xs font-bold text-amber-700">Opened ${fmtTime(a.startedAt)}</div>` : ''}${histBlock(q.id, id)}</div>`;
     }).join('') : `<div class="card text-center py-6 text-slate-400 font-bold">No quizzes assigned yet.</div>`}`;
 }
 function compareTab() {
@@ -726,12 +731,33 @@ A.detail = id => {
   openModal(`<div class="flex items-start gap-2 mb-3"><div class="flex-1"><h3 class="text-xl font-black leading-tight">${esc(a.quizTitle || 'Quiz')}</h3><div class="text-sm font-bold text-slate-500">${esc(kidName(a.kidId))}</div></div><button class="btn btn-soft btn-sm" onclick="A.closeModal()">✕</button></div>
     <div class="rounded-2xl bg-emerald-50 p-4 mb-4 text-center"><div class="text-4xl font-black text-emerald-700">${fmtNum(a.score)} / ${fmtNum(a.total)} <span class="text-2xl">· ${a.percent}%</span></div>
       <div class="text-xs font-bold text-slate-500 mt-1">⏱ ${fmtDur(a.timeTaken)} · Started ${fmtTime(a.startedAt)} · Finished ${fmtTime(a.completedAt)}</div></div>
-    ${reviewList(a, true)}
-    <button class="btn btn-danger w-full mt-3" onclick="A.closeModal();A.resetAttempt('${a.id}')">↺ Reset attempt (let ${esc(kidName(a.kidId))} retake)</button>`, true);
+    ${reviewList(a, true)}${histBlock(a.quizId, a.kidId)}
+    <button class="btn btn-primary w-full mt-3" onclick="A.closeModal();A.resetAttempt('${a.id}')">🔄 Allow ${esc(kidName(a.kidId))} to retake this quiz</button>`, true);
 };
-A.resetAttempt = id => confirmModal('Reset this attempt?', 'The score and answers will be deleted and the quiz becomes "Not Started" so they can retake it.', 'Reset', async () => {
-  try { await deleteDoc(doc(db, 'attempts', id)); toast('Attempt reset'); } catch (e) { fail(e); }
-}, true);
+A.resetAttempt = id => {
+  const a = S.attempts[id]; if (!a) return;
+  const who = esc(kidName(a.kidId)), done = a.status === 'completed';
+  confirmModal('Allow ' + who + ' to retake?', done
+    ? `The quiz goes back to "To Do" on ${who}'s phone. This attempt (${fmtNum(a.score)}/${fmtNum(a.total)} · ${a.percent}%) is kept in their attempt history, so you won't lose it.`
+    : `This clears ${who}'s unfinished attempt so they can start fresh.`, 'Allow retake', async () => {
+    try {
+      if (done) { const { id: _drop, ...copy } = a; await setDoc(doc(db, 'history', id + '_' + (a.completedAt || Date.now())), { ...copy, archivedAt: Date.now() }); }
+      await deleteDoc(doc(db, 'attempts', id));
+      toast('✅ Retake enabled for ' + kidName(a.kidId));
+    } catch (e) { fail(e); }
+  });
+};
+const histOf = (quizId, kidId) => (S.history || []).filter(h => h.quizId === quizId && h.kidId === kidId);
+A.hist = hid => {
+  const h = (S.history || []).find(x => x.id === hid); if (!h) return;
+  openModal(`<div class="flex items-start gap-2 mb-3"><div class="flex-1"><h3 class="text-xl font-black leading-tight">${esc(h.quizTitle || 'Quiz')}</h3><div class="text-sm font-bold text-slate-500">${esc(kidName(h.kidId))} · earlier attempt</div></div><button class="btn btn-soft btn-sm" onclick="A.closeModal()">✕</button></div>
+    <div class="rounded-2xl bg-slate-100 p-4 mb-4 text-center"><div class="text-4xl font-black text-slate-700">${fmtNum(h.score)} / ${fmtNum(h.total)} <span class="text-2xl">· ${h.percent}%</span></div>
+      <div class="text-xs font-bold text-slate-500 mt-1">⏱ ${fmtDur(h.timeTaken)} · Finished ${fmtTime(h.completedAt)}</div></div>${reviewList(h, true)}`, true);
+};
+const histBlock = (quizId, kidId) => {
+  const hs = histOf(quizId, kidId); if (!hs.length) return '';
+  return `<div class="mt-2 pt-2 border-t border-slate-200"><div class="text-[11px] font-extrabold text-slate-400 uppercase mb-1">Earlier attempts</div><div class="flex flex-wrap gap-1.5">${hs.map(h => `<button class="badge bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" onclick="event.stopPropagation();A.hist('${h.id}')">${h.percent}% · ${fmtTime(h.completedAt)}</button>`).join('')}</div></div>`;
+};
 function reviewList(a, admin) {
   return (a.answers || []).map((r, i) => `<div class="rounded-2xl border-2 p-3 mb-2 ${r.isCorrect ? 'border-emerald-200 bg-emerald-50/60' : 'border-rose-200 bg-rose-50/60'}">
     <div class="flex gap-2"><span class="text-xl">${r.isCorrect ? '✅' : '❌'}</span><div class="flex-1 min-w-0">
@@ -782,6 +808,7 @@ A.delKid = id => {
   confirmModal('Remove ' + esc(k.name) + '?', 'Their results will be deleted and they\'ll disappear from every quiz. This can\'t be undone.', 'Remove', async () => {
     try {
       for (const a of Object.values(S.attempts)) if (a.kidId === id) await deleteDoc(doc(db, 'attempts', a.id));
+      for (const h of (S.history || [])) if (h.kidId === id) await deleteDoc(doc(db, 'history', h.id));
     } catch (e) { return fail(e); }
     saveKids(getKids().filter(x => x.id !== id), 'Removed');
   }, true);
