@@ -811,7 +811,10 @@ function reviewList(a, admin) {
 
 /* ============================ ADMIN: SETTINGS ============================ */
 function settingsTab() {
-  return `<div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
+  return `<div class="card mb-4"><div class="flex items-center gap-3"><div class="flex-1"><h3 class="font-black text-lg">⚖️ Kids can see comparisons</h3>
+    <p class="text-sm font-semibold text-slate-500">When on, a child who finished a quiz can see the final score, percentage and time of the other children on the same quiz (summary only, never question-by-question answers). Turn off to keep results private.</p></div>
+    <div class="switch ${kidCompareOn() ? 'on' : ''} cursor-pointer" onclick="A.toggleKidCompare()"></div></div></div>
+  <div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
     <p class="text-sm font-semibold text-slate-500 mb-3">Open this link once on each tablet — it saves the Firebase connection automatically (your PIN is <b>not</b> included). The app must be hosted at a web address for tablets to open it.</p>
     <button class="btn btn-green w-full" onclick="A.makeLink()">Generate device link</button><div id="st-link" class="mt-3"></div></div>
   <div class="card mb-4"><h3 class="font-black text-lg mb-3">🔐 Change PIN</h3>
@@ -821,6 +824,10 @@ function settingsTab() {
     <button class="btn btn-danger w-full" onclick="A.disconnect()">Disconnect &amp; clear setup on this device</button>
     <p class="text-xs font-bold text-slate-400 mt-2">Your quizzes stay safe in Firebase. Reminder: Firestore "test mode" rules expire after 30 days — see the notes at the top of index.html to make them permanent.</p></div>`;
 }
+A.toggleKidCompare = async () => {
+  const on = !kidCompareOn();
+  try { await setDoc(doc(db, 'settings', 'main'), { kidCompare: on }, { merge: true }); toast(on ? 'Kids can now see comparisons' : 'Comparisons hidden from kids'); } catch (e) { fail(e); }
+};
 async function saveKids(list, msg) {
   try { await setDoc(doc(db, 'settings', 'main'), { kids: list }, { merge: true }); if (msg) toast(msg); } catch (e) { fail(e); }
 }
@@ -984,6 +991,19 @@ A.submit = async () => {
 };
 
 /* ============================ KID: RESULT ============================ */
+const kidCompareOn = () => S.settings.kidCompare !== false;
+function kidCompareBlock(a) {
+  if (!kidCompareOn()) return '';
+  const quiz = getQuiz(a.quizId); if (!quiz) return '';
+  const atts = shownKids(quiz).map(k => S.attempts[attId(quiz.id, k)]).filter(x => x?.status === 'completed');
+  if (atts.length < 2) return '';
+  const sorted = [...atts].sort((x, y) => y.percent - x.percent || (x.timeTaken || 0) - (y.timeTaken || 0));
+  const nm = att => (att.kidId === S.user ? 'You' : esc(kidName(att.kidId)));
+  return `<div class="card mt-6 !p-4"><h3 class="font-black text-xl mb-3">⚖️ How did everyone do?</h3>
+    ${sorted.map(x => { const th = kidTheme(x.kidId); return `<div class="mb-3"><div class="flex items-center gap-2 text-sm font-extrabold ${x.kidId === S.user ? 'text-indigo-700' : ''}"><span>${esc(th.emoji)}</span><span class="flex-1 truncate">${nm(x)}</span><span>${fmtNum(x.score)}/${fmtNum(x.total)} · ${x.percent}%</span><span class="text-xs font-bold text-slate-400">⏱ ${fmtDur(x.timeTaken)}</span></div>
+      <div class="h-3 rounded-full bg-slate-100 overflow-hidden mt-1"><div class="h-full rounded-full bg-gradient-to-r ${th.bg}" style="width:${x.percent}%"></div></div></div>`; }).join('')}
+    </div>`;
+}
 function resultView() {
   const a = S.attempts[S.attemptId]; if (!a) { S.view = 'home'; return kidHome(); }
   const p = a.percent, emoji = p >= 90 ? '🏆' : p >= 70 ? '🎉' : p >= 50 ? '😊' : '💪';
@@ -996,7 +1016,7 @@ function resultView() {
       <div class="text-xs font-bold text-white/80 mt-3">⏱ ${fmtDur(a.timeTaken)}</div></div>
     ${a.note ? `<div class="rounded-2xl bg-indigo-50 text-indigo-800 font-bold p-4 mb-4">💬 From your parent: ${esc(a.note)}</div>` : ''}
     <h3 class="font-black text-xl mb-3">${wrong ? `Let's review — ${wrong} to learn from 📖` : 'You got every question right! 🎯'}</h3>
-    ${reviewList(a, false)}
+    ${reviewList(a, false)}${kidCompareBlock(a)}
     <button class="btn btn-primary w-full mt-4 !py-4 text-lg" onclick="S.view='home';render(true)">🏠 Back to my quizzes</button></div>`;
 }
 window.S = S;
