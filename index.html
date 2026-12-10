@@ -214,7 +214,8 @@ function resolveAns(opts, ans) {
   if (m) { const i = m[1].toUpperCase().charCodeAt(0) - 65; if (opts[i] !== undefined) return opts[i]; }
   return '';
 }
-const mkQ = (text, opts, ans, marks) => ({ _k: uid(), text: text.trim(), type: opts.length >= 2 ? 'mcq' : 'text', options: opts.length >= 2 ? opts : [], answer: opts.length >= 2 ? resolveAns(opts, ans) : (ans || '').trim(), marks: marks || 1 });
+const mkQ = (text, opts, ans, marks, expl) => ({ _k: uid(), text: text.trim(), type: opts.length >= 2 ? 'mcq' : 'text', options: opts.length >= 2 ? opts : [], answer: opts.length >= 2 ? resolveAns(opts, ans) : (ans || '').trim(), marks: marks || 1, explanation: (expl || '').trim() });
+const explRe = /^(?:why|explanation|explain|reason|because|solution|working)\s*[:：\-]\s*(.*)$/i;
 function parseKey(t) {
   const map = {};
   const lines = (t || '').replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
@@ -237,16 +238,17 @@ function parseBulk(qText, keyText) {
   const structRe = /^\s*Q\s*\d*\s*[:：]/i;
   if (lines.some(l => structRe.test(l) && l.includes('|'))) {            // structured: Q: ... | Options: ... | Ans: ...
     lines.filter(l => structRe.test(l)).forEach((l, idx) => {
-      let text = '', opts = [], ans = '', marks = 1;
+      let text = '', opts = [], ans = '', marks = 1, expl = '';
       l.split('|').map(s => s.trim()).forEach((p, i) => {
         let m;
         if (i === 0) text = p.replace(/^Q\s*\d*\s*[:：]\s*/i, '');
+        else if ((m = p.match(explRe))) expl = m[1].trim();
         else if ((m = p.match(/^(?:options?|opts?|choices?)\s*[:：]\s*(.*)$/i))) opts = splitOpts(m[1]);
         else if ((m = p.match(/^(?:ans(?:wer)?|correct)\s*[:：]\s*(.*)$/i))) ans = m[1].trim();
         else if ((m = p.match(/^(?:marks?|points?|pts?)\s*[:：]\s*(\d+(?:\.\d+)?)/i))) marks = parseFloat(m[1]);
       });
       if (!ans && key[idx + 1]) ans = key[idx + 1];
-      out.push(mkQ(text, opts, ans, marks));
+      out.push(mkQ(text, opts, ans, marks, expl));
     });
     return out.filter(q => q.text);
   }
@@ -260,12 +262,13 @@ function parseBulk(qText, keyText) {
     if (!numbered && blank) cur = null; blank = false;
     let m;
     if ((m = l.match(ansLine))) { if (cur) cur.ans = m[1].trim(); continue; }
+    if (cur && (m = l.match(explRe))) { cur.expl = m[1].trim(); cur.inExpl = true; continue; }
     if (cur && optLine.test(l)) { l.split(/\s+(?=\(?[A-Fa-f][.)]\s)/).forEach(p => { const t = p.replace(/^\(?[A-Fa-f][.)]\s*/, '').trim(); if (t) cur.opts.push(t); }); continue; }
     if (numbered && (m = l.match(qStart))) { cur = { text: m[2].trim(), opts: [], ans: '', num: +m[1] }; qs.push(cur); continue; }
-    if (cur) { if (cur.opts.length) cur.opts[cur.opts.length - 1] += ' ' + l; else cur.text += ' ' + l; }
+    if (cur) { if (cur.inExpl) cur.expl += ' ' + l; else if (cur.opts.length) cur.opts[cur.opts.length - 1] += ' ' + l; else cur.text += ' ' + l; }
     else { cur = { text: l, opts: [], ans: '' }; qs.push(cur); }
   }
-  qs.forEach((q, i) => { const k = key[q.num ?? (i + 1)]; out.push(mkQ(q.text, q.opts, q.ans || k || '', 1)); });
+  qs.forEach((q, i) => { const k = key[q.num ?? (i + 1)]; out.push(mkQ(q.text, q.opts, q.ans || k || '', 1, q.expl)); });
   return out.filter(q => q.text);
 }
 
@@ -506,6 +509,7 @@ function editorView() {
       <div class="flex-1 min-w-0"><div class="font-bold whitespace-pre-wrap break-words">${esc(x.text)}</div>
         ${x.type === 'mcq' ? `<ul class="mt-2 grid gap-1 text-sm">${x.options.map((o, oi) => `<li class="rounded-lg px-2 py-1 font-semibold ${o === x.answer ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-50 text-slate-600'}">${String.fromCharCode(65 + oi)}. ${esc(o)}${o === x.answer ? ' ✓' : ''}</li>`).join('')}</ul>`
           : `<div class="mt-2 text-sm font-bold text-emerald-700 bg-emerald-50 rounded-lg px-2 py-1 inline-block">Answer: ${esc(x.answer)}</div>`}
+        ${x.explanation ? `<div class="mt-2 text-sm font-semibold text-amber-800 bg-amber-50 rounded-lg px-2 py-1 whitespace-pre-wrap">💡 ${esc(x.explanation)}</div>` : ''}
         <div class="mt-2 flex flex-wrap gap-2 items-center"><span class="badge bg-slate-100 text-slate-600">${x.type === 'mcq' ? 'Multiple choice' : 'Direct input'}</span><span class="badge bg-indigo-50 text-indigo-600">${fmtNum(Number(x.marks) || 1)} mark${(Number(x.marks) || 1) === 1 ? '' : 's'}</span></div></div>
       <div class="flex flex-col gap-1"><button class="btn btn-soft btn-sm" onclick="A.openQ(${i})">✏️</button><button class="btn btn-danger btn-sm" onclick="A.delQ(${i})">🗑️</button></div></div></div>`).join('')
       : `<div class="card text-center py-8 text-slate-400 font-bold">No questions yet. Add some above!</div>`}
@@ -534,6 +538,8 @@ A.openQ = idx => {
     <div id="qm-txt" class="mt-3"><label class="lbl">Correct answer</label><input id="qm-ansT" class="inp" value="${esc(ex?.type === 'text' ? ex.answer : '')}" placeholder="e.g. 24">
       <p class="text-xs font-bold text-slate-400 mt-1">Numbers match smartly (24 = 24.0 = 24 cm). Separate several accepted answers with ;</p></div>
     <label class="lbl mt-3">Marks</label><input id="qm-marks" type="number" min="0.5" step="0.5" class="inp" value="${fmtNum(Number(ex?.marks) || 1)}">
+    <label class="lbl mt-3">💡 Why is this the answer? <span class="font-semibold text-slate-400">(optional — shown to the child after they submit; leave blank to hide)</span></label>
+    <textarea id="qm-expl" rows="3" class="inp" placeholder="e.g. 7 × 8 = 56 because 7 × 8 is the same as 8 groups of 7.">${esc(ex?.explanation || '')}</textarea>
     <div class="flex gap-3 mt-5"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.saveQ()">Save</button></div>`, true);
   A.qmType(S.qm.type); A.qmOpts(ex?.type === 'mcq' ? ex.answer : '');
 };
@@ -555,7 +561,7 @@ A.saveQ = async () => {
     if (options.length < 2) return toast('Add at least 2 options', true); if (!answer) return toast('Pick the correct option', true);
   } else { answer = $('#qm-ansT').value.trim(); if (!answer) return toast('Enter the correct answer', true); }
   const qs = [...(q.questions || [])], ex = S.qm.idx >= 0 ? qs[S.qm.idx] : null;
-  const item = { id: ex?.id || uid(), text, type, options, answer, marks };
+  const item = { id: ex?.id || uid(), text, type, options, answer, marks, explanation: ($('#qm-expl').value || '').trim() };
   if (ex) qs[S.qm.idx] = item; else qs.push(item);
   try { await updateDoc(doc(db, 'quizzes', q.id), { questions: qs }); A.closeModal(); toast('Question saved ✔'); } catch (e) { fail(e); }
 };
@@ -570,7 +576,8 @@ function bulkView() {
       <details class="mb-3 bg-indigo-50 rounded-2xl p-3 text-xs font-bold text-slate-600"><summary class="cursor-pointer font-extrabold text-indigo-700 text-sm">Accepted formats</summary>
         <p class="mt-2"><b>1) Simple structured (one question per line):</b></p>
         <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">Q: What is 7 x 8? | Options: 54, 56, 58, 64 | Ans: 56
-Q: 12 + 13 = ? | Ans: 25</pre>
+Q: 12 + 13 = ? | Ans: 25 | Why: 12 + 10 = 22, then + 3 = 25</pre>
+        <p class="mt-1 text-slate-500">Optional <b>Why:</b> adds an explanation shown to the child after submitting. For pasted text, put a line like <b>Why: …</b> under a question.</p>
         <p class="mt-2"><b>2) Paste from AI / Word</b> (numbered questions, options A) B) C) D), then put the answers in the Answer Key box):</p>
         <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">1. Which shape has 3 sides?
 A) Square  B) Triangle  C) Circle  D) Oval
@@ -602,6 +609,7 @@ function previewList() {
       <textarea rows="2" class="inp !text-sm" oninput="A.pp(${i},'text',this.value)">${esc(p.text)}</textarea>
       <div class="grid grid-cols-2 gap-2 mt-2"><div><label class="lbl">Type</label><select class="inp !py-2" onchange="A.ppType(${i},this.value)"><option value="mcq" ${p.type === 'mcq' ? 'selected' : ''}>Multiple choice</option><option value="text" ${p.type === 'text' ? 'selected' : ''}>Direct input</option></select></div>
         <div><label class="lbl">Marks</label><input type="number" min="0.5" step="0.5" class="inp !py-2" value="${fmtNum(p.marks)}" oninput="A.pp(${i},'marks',parseFloat(this.value)||1)"></div></div>
+      <label class="lbl mt-2">💡 Why (optional)</label><textarea rows="2" class="inp !text-sm" placeholder="Explanation shown after submit — leave blank to hide" oninput="A.pp(${i},'explanation',this.value)">${esc(p.explanation || '')}</textarea>
       ${p.type === 'mcq' ? `<label class="lbl mt-2">Options (one per line)</label><textarea rows="4" class="inp !text-sm" onchange="A.ppOpts(${i},this.value)">${esc(p.options.join('\n'))}</textarea>
         <label class="lbl mt-2">Correct option</label><select class="inp !py-2 ${p.answer ? '' : '!border-rose-400'}" onchange="A.pp(${i},'answer',this.value);render(true)"><option value="">— choose —</option>${p.options.map((o, oi) => `<option value="${esc(o)}" ${o === p.answer ? 'selected' : ''}>${String.fromCharCode(65 + oi)}. ${esc(o)}</option>`).join('')}</select>`
         : `<label class="lbl mt-2">Correct answer</label><input class="inp !py-2 ${p.answer ? '' : '!border-rose-400'}" value="${esc(p.answer)}" oninput="A.pp(${i},'answer',this.value)" onchange="render(true)" placeholder="e.g. 24">`}
@@ -616,7 +624,7 @@ A.ppOpts = (i, v) => { const p = S.parsed[i]; p.options = v.split('\n').map(x =>
 A.saveParsed = async () => {
   const q = getQuiz(S.quizId), bad = S.parsed.findIndex(badQ);
   if (bad >= 0) { toast(`Question #${bad + 1} needs attention (text, options or correct answer)`, true); document.querySelectorAll('#app .card')[bad + 1]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
-  const add = S.parsed.map(p => ({ id: uid(), text: p.text.trim(), type: p.type, options: p.type === 'mcq' ? p.options : [], answer: p.answer.trim(), marks: Number(p.marks) || 1 }));
+  const add = S.parsed.map(p => ({ id: uid(), text: p.text.trim(), type: p.type, options: p.type === 'mcq' ? p.options : [], answer: p.answer.trim(), marks: Number(p.marks) || 1, explanation: (p.explanation || '').trim() }));
   try { await updateDoc(doc(db, 'quizzes', q.id), { questions: [...(q.questions || []), ...add] }); S.bulk = { q: '', key: '' }; S.parsed = null; S.view = 'editor'; render(true); toast(`✅ Added ${add.length} questions`); window.scrollTo(0, 0); } catch (e) { fail(e); }
 };
 
@@ -804,6 +812,7 @@ function reviewList(a, admin) {
       <div class="text-sm font-bold mt-1 ${r.isCorrect ? 'text-emerald-700' : 'text-rose-700'}">${admin ? 'Submitted' : 'Your answer'}: ${r.given ? esc(r.given) : '<i>no answer</i>'}</div>
       ${r.isCorrect ? '' : `<div class="text-sm font-bold text-emerald-700">Correct answer: ${esc(r.correct)}</div>`}
       ${admin && r.isCorrect ? `<div class="text-xs font-bold text-slate-400">Correct: ${esc(r.correct)}</div>` : ''}
+      ${(() => { const ex = (getQuiz(a.quizId)?.questions || []).find(q => q.id === r.qid)?.explanation || ''; return ex.trim() ? `<div class="mt-2 rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-sm font-semibold text-amber-900 whitespace-pre-wrap break-words"><span class="font-black">💡 Why:</span> ${esc(ex)}</div>` : ''; })()}
       ${r.manual ? `<div class="text-xs font-extrabold text-indigo-600 mt-1">✏️ Marked by parent${admin ? ` (auto-grade gave ${fmtNum(Number(r.origEarned) || 0)})` : ''}</div>` : ''}</div>
       <span class="badge ${r.isCorrect ? 'bg-emerald-100 text-emerald-700' : partial ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'} h-fit">${fmtNum(r.earned)}/${fmtNum(r.marks)}</span></div></div>`;
   }).join('');
