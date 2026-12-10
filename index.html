@@ -82,7 +82,7 @@ const S = {
   quizzes: [], attempts: {}, settings: {},
   loaded: { quizzes: false, attempts: false },
   error: null, quizId: null, take: null, attemptId: null,
-  bulk: { q: '', key: '' }, parsed: null, firstQuizSnap: true
+  bulk: { q: '', key: '', expl: '' }, parsed: null, firstQuizSnap: true
 };
 let db = null, app = null;
 // Built-in Firebase config: the app connects automatically on any device that opens this file.
@@ -233,8 +233,18 @@ function parseKey(t) {
   }
   return map;
 }
-function parseBulk(qText, keyText) {
-  const lines = qText.replace(/\r/g, '').split('\n'), out = [], key = parseKey(keyText);
+function parseNumbered(t) {                       // "1. text ... \n continued" -> {1:'text ... continued'}
+  const map = {}; let cur = null;
+  for (const raw of (t || '').replace(/\r/g, '').split('\n')) {
+    const l = raw.trim(); if (!l) continue;
+    const m = l.match(/^(?:Q(?:uestion)?\s*)?(\d+)\s*[.):=\-–]+\s*(.*)$/i);
+    if (m) { cur = +m[1]; map[cur] = m[2].replace(/^(?:why|explanation|reason)\s*[:：\-]\s*/i, '').trim(); }
+    else if (cur) map[cur] += ' ' + l;
+  }
+  return map;
+}
+function parseBulk(qText, keyText, explText) {
+  const lines = qText.replace(/\r/g, '').split('\n'), out = [], key = parseKey(keyText), ex = parseNumbered(explText);
   const structRe = /^\s*Q\s*\d*\s*[:：]/i;
   if (lines.some(l => structRe.test(l) && l.includes('|'))) {            // structured: Q: ... | Options: ... | Ans: ...
     lines.filter(l => structRe.test(l)).forEach((l, idx) => {
@@ -248,7 +258,7 @@ function parseBulk(qText, keyText) {
         else if ((m = p.match(/^(?:marks?|points?|pts?)\s*[:：]\s*(\d+(?:\.\d+)?)/i))) marks = parseFloat(m[1]);
       });
       if (!ans && key[idx + 1]) ans = key[idx + 1];
-      out.push(mkQ(text, opts, ans, marks, expl));
+      out.push(mkQ(text, opts, ans, marks, expl || ex[idx + 1]));
     });
     return out.filter(q => q.text);
   }
@@ -268,7 +278,7 @@ function parseBulk(qText, keyText) {
     if (cur) { if (cur.inExpl) cur.expl += ' ' + l; else if (cur.opts.length) cur.opts[cur.opts.length - 1] += ' ' + l; else cur.text += ' ' + l; }
     else { cur = { text: l, opts: [], ans: '' }; qs.push(cur); }
   }
-  qs.forEach((q, i) => { const k = key[q.num ?? (i + 1)]; out.push(mkQ(q.text, q.opts, q.ans || k || '', 1, q.expl)); });
+  qs.forEach((q, i) => { const k = key[q.num ?? (i + 1)]; out.push(mkQ(q.text, q.opts, q.ans || k || '', 1, q.expl || ex[q.num ?? (i + 1)])); });
   return out.filter(q => q.text);
 }
 
@@ -577,7 +587,7 @@ function bulkView() {
         <p class="mt-2"><b>1) Simple structured (one question per line):</b></p>
         <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">Q: What is 7 x 8? | Options: 54, 56, 58, 64 | Ans: 56
 Q: 12 + 13 = ? | Ans: 25 | Why: 12 + 10 = 22, then + 3 = 25</pre>
-        <p class="mt-1 text-slate-500">Optional <b>Why:</b> adds an explanation shown to the child after submitting. For pasted text, put a line like <b>Why: …</b> under a question.</p>
+        <p class="mt-1 text-slate-500">Optional explanations: use the <b>Explanations</b> box below with numbers (<b>1. …</b>, <b>2. …</b>), or add <b>Why: …</b> under a question / <b>| Why: …</b> on a line.</p>
         <p class="mt-2"><b>2) Paste from AI / Word</b> (numbered questions, options A) B) C) D), then put the answers in the Answer Key box):</p>
         <pre class="bg-white rounded-xl p-2 mt-1 overflow-x-auto whitespace-pre-wrap">1. Which shape has 3 sides?
 A) Square  B) Triangle  C) Circle  D) Oval
@@ -588,6 +598,9 @@ Answer key:  1-B, 2-24    (or one per line, or just: B, 24 …)</pre></details>
       <textarea id="bk-q" rows="10" class="inp !text-sm font-mono" placeholder="Paste your questions here…" oninput="S_bk('q',this.value)">${esc(S.bulk.q)}</textarea>
       <label class="lbl mt-3">Answer Key <span class="font-semibold text-slate-400">(optional if answers are inside the questions)</span></label>
       <textarea id="bk-k" rows="3" class="inp !text-sm font-mono" placeholder="1. B&#10;2. 24 cm&#10;3. C" oninput="S_bk('key',this.value)">${esc(S.bulk.key)}</textarea>
+      <label class="lbl mt-3">💡 Explanations / Why <span class="font-semibold text-slate-400">(optional — numbered to match the questions)</span></label>
+      <textarea id="bk-e" rows="5" class="inp !text-sm font-mono" placeholder="1. A triangle has three straight sides.&#10;2. 15 + 5 = 20, then + 4 = 24&#10;3. ..." oninput="S_bk('expl',this.value)">${esc(S.bulk.expl || '')}</textarea>
+      <p class="text-xs font-bold text-slate-400 mt-1">Number 1 matches question 1, and so on. An explanation can run over several lines. Skip a number to leave that question without one. You can still edit each one in the preview.</p>
       <button class="btn btn-primary w-full mt-4" onclick="A.parse()">🔍 Preview Parsed Questions</button></div>
     ${S.parsed ? previewList() : ''}</div>`;
 }
@@ -595,7 +608,7 @@ window.S_back = () => { S.view = 'editor'; S.parsed = null; render(true); };
 window.S_bk = (k, v) => { S.bulk[k] = v; };
 A.parse = () => {
   if (!S.bulk.q.trim()) return toast('Paste some questions first', true);
-  S.parsed = parseBulk(S.bulk.q, S.bulk.key);
+  S.parsed = parseBulk(S.bulk.q, S.bulk.key, S.bulk.expl);
   if (!S.parsed.length) { S.parsed = null; return toast('Couldn\'t find any questions — check the format tips above', true); }
   render(true); setTimeout(() => $('#pv-top')?.scrollIntoView({ behavior: 'smooth' }), 50);
 };
@@ -625,7 +638,7 @@ A.saveParsed = async () => {
   const q = getQuiz(S.quizId), bad = S.parsed.findIndex(badQ);
   if (bad >= 0) { toast(`Question #${bad + 1} needs attention (text, options or correct answer)`, true); document.querySelectorAll('#app .card')[bad + 1]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const add = S.parsed.map(p => ({ id: uid(), text: p.text.trim(), type: p.type, options: p.type === 'mcq' ? p.options : [], answer: p.answer.trim(), marks: Number(p.marks) || 1, explanation: (p.explanation || '').trim() }));
-  try { await updateDoc(doc(db, 'quizzes', q.id), { questions: [...(q.questions || []), ...add] }); S.bulk = { q: '', key: '' }; S.parsed = null; S.view = 'editor'; render(true); toast(`✅ Added ${add.length} questions`); window.scrollTo(0, 0); } catch (e) { fail(e); }
+  try { await updateDoc(doc(db, 'quizzes', q.id), { questions: [...(q.questions || []), ...add] }); S.bulk = { q: '', key: '', expl: '' }; S.parsed = null; S.view = 'editor'; render(true); toast(`✅ Added ${add.length} questions`); window.scrollTo(0, 0); } catch (e) { fail(e); }
 };
 
 /* ============================ ADMIN: RESULTS ============================ */
