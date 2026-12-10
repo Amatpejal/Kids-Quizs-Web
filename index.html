@@ -451,7 +451,7 @@ function quizzesTab() {
         <div class="text-sm font-bold text-slate-500 mt-1">👤 ${esc(assignLabel(q))} ·${(q.questions || []).length} questions · ${fmtNum(totalMarks(q))} marks</div>
         <div class="mt-2">${badge(q.status)}</div></div>
         <div class="flex flex-col items-center gap-1"><div class="switch ${q.status === 'published' ? 'on' : ''} cursor-pointer" onclick="A.togglePublish('${q.id}')"></div><div class="text-[10px] font-extrabold text-slate-400">${q.status === 'published' ? 'LIVE' : 'HIDDEN'}</div></div></div>
-      <div class="flex gap-2 mt-3"><button class="btn btn-soft btn-sm flex-1" onclick="A.openQuiz('${q.id}')">✏️ Edit questions</button>
+      <div class="flex gap-2 mt-3"><button class="btn btn-soft btn-sm flex-1" onclick="A.openQuiz('${q.id}')">✏️ Edit questions</button><button class="btn btn-soft btn-sm" onclick="A.assign('${q.id}')">👤 Assign</button>
         <button class="btn btn-danger btn-sm" onclick="A.delQuiz('${q.id}')">🗑️</button></div></div>`).join('')
       : `<div class="card text-center py-10"><div class="text-5xl mb-2">📝</div><p class="font-bold text-slate-500">No quizzes yet. Create your first question set!</p></div>`);
 }
@@ -621,11 +621,12 @@ A.saveParsed = async () => {
 };
 
 /* ============================ ADMIN: RESULTS ============================ */
+const shownKids = q => [...new Set([...kidsOf(q), ...getKids().map(k => k.id).filter(k => S.attempts[attId(q.id, k)])])];
 function resultsByQuiz() {
   const list = [...S.quizzes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   if (!list.length) return `<div class="card text-center py-10 text-slate-400 font-bold">No quizzes yet.</div>`;
   return list.map(q => `<div class="card mb-3 !p-4"><div class="flex items-center gap-2 mb-2"><div class="font-black flex-1 min-w-0 truncate">${esc(q.title)}</div>${q.status === 'draft' ? badge('draft') : ''}</div>
-    ${kidsOf(q).map(k => {
+    ${shownKids(q).map(k => {
       const a = S.attempts[attId(q.id, k)], st = a ? a.status : 'not_started', th = kidTheme(k);
       return `<div class="rounded-2xl bg-slate-50 p-3 mb-2 last:mb-0 ${st === 'completed' ? 'cursor-pointer hover:bg-emerald-50' : ''}" ${st === 'completed' ? `onclick="A.detail('${a.id}')"` : ''}>
         <div class="flex items-center gap-2 flex-wrap"><span class="text-xl">${th.emoji}</span><span class="font-extrabold flex-1">${esc(kidName(k))}</span>${badge(st)}
@@ -643,6 +644,7 @@ function kidsTab() {
       <input class="inp flex-1 min-w-0" value="${esc(k.name)}" maxlength="24" onchange="A.renameKid('${k.id}',this.value)">
       <button class="btn btn-danger btn-sm" onclick="A.delKid('${k.id}')">🗑️</button></div>
       <div class="flex items-center gap-2 mt-2 flex-wrap"><span class="badge ${k.pinHash ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}">${k.pinHash ? '🔒 PIN set' : '🔓 No PIN'}</span>
+        <button class="btn btn-soft btn-sm" onclick="A.assignKid('${k.id}')">📚 Quizzes</button>
         <button class="btn btn-soft btn-sm" onclick="A.setKidPin('${k.id}')">${k.pinHash ? 'Change PIN' : 'Set PIN'}</button>${k.pinHash ? `<button class="btn btn-soft btn-sm" onclick="A.clearKidPin('${k.id}')">Remove PIN</button>` : ''}</div></div>`).join('')}
     <button class="btn btn-primary w-full mt-1" onclick="A.addKid()">➕ Add another child</button>
     <p class="text-xs font-bold text-slate-400 mt-3">After adding a child, open a quiz → Edit → "Assigned to" to include them. Assigning the <b>same quiz</b> to several children lets you compare their answers.</p></div>`;
@@ -684,7 +686,7 @@ function overviewTab() {
 }
 function kidDetail(id) {
   const k = findKid(id), st = kidStats(id), th = kidTheme(id), trend = [...st.atts].reverse().slice(-12);
-  const rows = S.quizzes.filter(q => kidsOf(q).includes(id) && (q.status === 'published' || S.attempts[attId(q.id, id)])).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const rows = S.quizzes.filter(q => S.attempts[attId(q.id, id)] || (kidsOf(q).includes(id) && q.status === 'published')).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   return `<button class="btn btn-soft btn-sm mb-3" onclick="A.rkid(null)">← All children</button>
     <div class="card mb-4 !p-4"><div class="flex items-center gap-3 mb-3"><div class="w-12 h-12 rounded-2xl bg-gradient-to-br ${th.bg} text-2xl flex items-center justify-center shadow">${esc(th.emoji)}</div><div class="font-black text-xl truncate">${esc(k.name)}</div></div>${statGrid(st)}
       ${trend.length ? `<div class="mt-4"><div class="text-xs font-extrabold text-slate-400 mb-1">SCORE TREND (oldest → newest)</div><div class="flex gap-1.5">${trend.map(a => `<div class="flex-1 flex flex-col items-center" title="${esc(a.quizTitle)}"><div class="h-20 w-full flex items-end"><div class="w-full rounded-t-lg bg-gradient-to-t ${th.bg}" style="height:${Math.max(a.percent, 4)}%"></div></div><div class="text-[10px] font-extrabold text-slate-500 mt-0.5">${a.percent}%</div></div>`).join('')}</div></div>` : ''}</div>
@@ -698,7 +700,7 @@ function kidDetail(id) {
     }).join('') : `<div class="card text-center py-6 text-slate-400 font-bold">No quizzes assigned yet.</div>`}`;
 }
 function compareTab() {
-  const groups = S.quizzes.map(q => ({ q, atts: kidsOf(q).map(k => S.attempts[attId(q.id, k)]).filter(a => a?.status === 'completed') }))
+  const groups = S.quizzes.map(q => ({ q, atts: shownKids(q).map(k => S.attempts[attId(q.id, k)]).filter(a => a?.status === 'completed') }))
     .filter(g => g.atts.length >= 2).sort((a, b) => (b.q.createdAt || 0) - (a.q.createdAt || 0));
   if (!groups.length) return `<div class="card text-center py-10"><div class="text-5xl mb-2">⚖️</div><p class="font-bold text-slate-500">Comparisons appear once two or more children have completed the <b>same quiz</b>.<br><span class="text-sm">Tip: open a quiz → Edit → tick several children under "Assigned to".</span></p></div>`;
   return groups.map(g => compareCard(g.q, g.atts)).join('');
@@ -837,9 +839,48 @@ A.saveKidPin = async id => {
   saveKids(getKids().map(k => k.id === id ? { ...k, pinHash: h } : k), 'PIN saved 🔒');
 };
 A.clearKidPin = id => saveKids(getKids().map(k => { if (k.id !== id) return k; const { pinHash, ...rest } = k; return rest; }), 'PIN removed');
-A.addKid = () => {
+A.addKid = async () => {
   const list = getKids(); if (list.length >= 8) return toast('Up to 8 children', true);
-  saveKids([...list, { id: 'k' + uid(), name: 'Child ' + (list.length + 1), emoji: KID_EMOJIS[list.length % KID_EMOJIS.length] }], 'Child added 🎉');
+  const kid = { id: 'k' + uid(), name: 'Child ' + (list.length + 1), emoji: KID_EMOJIS[list.length % KID_EMOJIS.length] };
+  await saveKids([...list, kid], 'Child added 🎉');
+  if (S.quizzes.length) A.assignKid(kid.id, true);
+};
+/* Assign existing quizzes to / remove them from one child */
+A.assignKid = (id, isNew) => {
+  const k = findKid(id) || getKids().find(x => x.id === id); if (!k) return;
+  A._ak = id;
+  const qs = [...S.quizzes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  openModal(`<h3 class="text-xl font-black mb-1">📚 Quizzes for ${esc(k.name)}</h3>
+    <p class="text-sm font-semibold text-slate-500 mb-3">${isNew ? 'Tick the existing quizzes to give to this child. You can rename them in the Kids tab.' : 'Tick to assign, untick to remove. Past results are kept.'}</p>
+    ${qs.length ? qs.map(q => `<label class="flex items-center gap-3 rounded-2xl border-2 border-slate-200 p-3 mb-2 cursor-pointer has-[:checked]:border-indigo-500 has-[:checked]:bg-indigo-50">
+      <input type="checkbox" name="ak-q" value="${q.id}" class="w-5 h-5 accent-indigo-600" ${kidsOf(q).includes(id) ? 'checked' : ''}>
+      <span class="flex-1 min-w-0"><span class="block font-extrabold truncate">${esc(q.title)}</span><span class="block text-xs font-bold text-slate-400">${(q.questions || []).length} questions · ${q.status === 'published' ? 'Published' : 'Draft'}</span></span></label>`).join('')
+      : '<div class="text-slate-400 font-bold text-center py-4">No quizzes yet.</div>'}
+    <div class="flex gap-3 mt-4"><button class="btn btn-soft flex-1" onclick="A.closeModal()">${isNew ? 'Skip' : 'Cancel'}</button><button class="btn btn-primary flex-1" onclick="A.saveAssignKid()">Save</button></div>`);
+};
+A.saveAssignKid = async () => {
+  const id = A._ak, ticked = new Set(pickedIds('ak-q'));
+  try {
+    for (const q of S.quizzes) {
+      const cur = Array.isArray(q.assignees) ? q.assignees : kidsOf(q), has = cur.includes(id), want = ticked.has(q.id);
+      if (has === want) continue;
+      await updateDoc(doc(db, 'quizzes', q.id), { assignees: want ? [...cur, id] : cur.filter(x => x !== id) });
+    }
+    A.closeModal(); toast('✅ Assignments saved');
+  } catch (e) { fail(e); }
+};
+/* Re-assign one quiz from the quiz list */
+A.assign = id => {
+  const q = getQuiz(id); if (!q) return;
+  A._aq = id;
+  openModal(`<h3 class="text-xl font-black mb-1">👤 Assign "${esc(q.title)}"</h3>
+    <p class="text-sm font-semibold text-slate-500 mb-3">Tick the children who should have this quiz. Unticking only hides it from them — their past results are kept.</p>
+    ${assignPicker('aq-pick', kidsOf(q), '')}
+    <div class="flex gap-3 mt-4"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Cancel</button><button class="btn btn-primary flex-1" onclick="A.saveAssign()">Save</button></div>`);
+};
+A.saveAssign = async () => {
+  const assignees = pickedIds('aq-pick'); if (!assignees.length) return toast('Pick at least one child', true);
+  try { await updateDoc(doc(db, 'quizzes', A._aq), { assignees }); A.closeModal(); toast('✅ Assignment updated'); } catch (e) { fail(e); }
 };
 A.delKid = id => {
   const k = findKid(id); if (!k) return;
