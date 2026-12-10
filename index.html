@@ -731,6 +731,8 @@ A.detail = id => {
   openModal(`<div class="flex items-start gap-2 mb-3"><div class="flex-1"><h3 class="text-xl font-black leading-tight">${esc(a.quizTitle || 'Quiz')}</h3><div class="text-sm font-bold text-slate-500">${esc(kidName(a.kidId))}</div></div><button class="btn btn-soft btn-sm" onclick="A.closeModal()">✕</button></div>
     <div class="rounded-2xl bg-emerald-50 p-4 mb-4 text-center"><div class="text-4xl font-black text-emerald-700">${fmtNum(a.score)} / ${fmtNum(a.total)} <span class="text-2xl">· ${a.percent}%</span></div>
       <div class="text-xs font-bold text-slate-500 mt-1">⏱ ${fmtDur(a.timeTaken)} · Started ${fmtTime(a.startedAt)} · Finished ${fmtTime(a.completedAt)}</div></div>
+    ${a.adjusted ? `<div class="badge bg-indigo-100 text-indigo-700 mb-2">✏️ Marks adjusted by parent</div>` : ''}${a.note ? `<div class="rounded-2xl bg-indigo-50 text-indigo-800 font-bold text-sm p-3 mb-3">💬 ${esc(a.note)}</div>` : ''}
+    <button class="btn btn-green w-full mb-3" onclick="A.adjust('${a.id}')">✏️ Correct answers / give marks</button>
     ${reviewList(a, true)}${histBlock(a.quizId, a.kidId)}
     <button class="btn btn-primary w-full mt-3" onclick="A.closeModal();A.resetAttempt('${a.id}')">🔄 Allow ${esc(kidName(a.kidId))} to retake this quiz</button>`, true);
 };
@@ -758,14 +760,51 @@ const histBlock = (quizId, kidId) => {
   const hs = histOf(quizId, kidId); if (!hs.length) return '';
   return `<div class="mt-2 pt-2 border-t border-slate-200"><div class="text-[11px] font-extrabold text-slate-400 uppercase mb-1">Earlier attempts</div><div class="flex flex-wrap gap-1.5">${hs.map(h => `<button class="badge bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" onclick="event.stopPropagation();A.hist('${h.id}')">${h.percent}% · ${fmtTime(h.completedAt)}</button>`).join('')}</div></div>`;
 };
+A.adjust = id => {
+  const a = S.attempts[id]; if (!a) return;
+  A._adj = id;
+  openModal(`<div class="flex items-start gap-2 mb-1"><div class="flex-1"><h3 class="text-xl font-black leading-tight">✏️ Correct / give marks</h3><div class="text-sm font-bold text-slate-500">${esc(a.quizTitle || 'Quiz')} · ${esc(kidName(a.kidId))}</div></div><button class="btn btn-soft btn-sm" onclick="A.detail('${id}')">✕</button></div>
+    <p class="text-xs font-bold text-slate-400 mb-3">Set the marks for each answer (partial marks allowed). Use ✅ for full marks or ❌ for zero. The score updates when you save.</p>
+    ${(a.answers || []).map((r, i) => `<div class="rounded-2xl border-2 border-slate-200 p-3 mb-2">
+      <div class="font-bold whitespace-pre-wrap break-words text-sm"><span class="text-slate-400">${i + 1}.</span> ${esc(r.text)}</div>
+      <div class="text-sm font-bold mt-1 text-slate-700">Submitted: ${r.given ? esc(r.given) : '<i>no answer</i>'}</div>
+      <div class="text-sm font-bold text-emerald-700">Correct answer: ${esc(r.correct)}</div>
+      <div class="flex items-center gap-2 mt-2"><button class="btn btn-sm btn-soft" onclick="document.getElementById('adj-${i}').value=${Number(r.marks) || 1}">✅ Full</button><button class="btn btn-sm btn-soft" onclick="document.getElementById('adj-${i}').value=0">❌ Zero</button>
+        <div class="flex-1"></div><input id="adj-${i}" type="number" min="0" max="${Number(r.marks) || 1}" step="0.5" value="${fmtNum(Number(r.earned) || 0)}" class="inp !w-20 !py-2 text-center"><span class="font-extrabold text-slate-500">/ ${fmtNum(Number(r.marks) || 1)}</span></div>
+      ${r.manual ? `<div class="text-[11px] font-extrabold text-indigo-600 mt-1">Adjusted before (originally ${fmtNum(Number(r.origEarned) || 0)})</div>` : ''}</div>`).join('')}
+    <label class="lbl mt-3">Note for ${esc(kidName(a.kidId))} <span class="font-semibold text-slate-400">(optional)</span></label>
+    <textarea id="adj-note" rows="2" class="inp" placeholder="e.g. Good try! Method was right.">${esc(a.note || '')}</textarea>
+    <div class="flex gap-3 mt-4"><button class="btn btn-soft flex-1" onclick="A.detail('${id}')">Cancel</button><button class="btn btn-green flex-1" onclick="A.saveAdjust()">💾 Save marks</button></div>`, true);
+};
+A.saveAdjust = async () => {
+  const id = A._adj, a = S.attempts[id]; if (!a) return;
+  const rows = (a.answers || []).map((r, i) => {
+    const marks = Number(r.marks) || 1, v = parseFloat(document.getElementById('adj-' + i)?.value);
+    const earned = Math.min(marks, Math.max(0, Number.isFinite(v) ? v : (Number(r.earned) || 0)));
+    const orig = r.origEarned ?? r.earned, changed = earned !== orig;
+    const row = { ...r, earned, isCorrect: earned >= marks };
+    if (changed) { row.manual = true; row.origEarned = orig; } else { delete row.manual; delete row.origEarned; }
+    return row;
+  });
+  const score = rows.reduce((s, r) => s + r.earned, 0), total = rows.reduce((s, r) => s + (Number(r.marks) || 1), 0);
+  const adjusted = rows.some(r => r.manual), note = ($('#adj-note')?.value || '').trim();
+  try {
+    await updateDoc(doc(db, 'attempts', id), { answers: rows, score, total, percent: total ? Math.round(score / total * 100) : 0, adjusted, note, adjustedAt: Date.now() });
+    toast('✅ Marks saved'); setTimeout(() => A.detail(id), 250);
+  } catch (e) { fail(e); }
+};
 function reviewList(a, admin) {
-  return (a.answers || []).map((r, i) => `<div class="rounded-2xl border-2 p-3 mb-2 ${r.isCorrect ? 'border-emerald-200 bg-emerald-50/60' : 'border-rose-200 bg-rose-50/60'}">
-    <div class="flex gap-2"><span class="text-xl">${r.isCorrect ? '✅' : '❌'}</span><div class="flex-1 min-w-0">
+  return (a.answers || []).map((r, i) => {
+    const partial = !r.isCorrect && Number(r.earned) > 0;
+    return `<div class="rounded-2xl border-2 p-3 mb-2 ${r.isCorrect ? 'border-emerald-200 bg-emerald-50/60' : partial ? 'border-amber-200 bg-amber-50/60' : 'border-rose-200 bg-rose-50/60'}">
+    <div class="flex gap-2"><span class="text-xl">${r.isCorrect ? '✅' : partial ? '🟡' : '❌'}</span><div class="flex-1 min-w-0">
       <div class="font-bold whitespace-pre-wrap break-words"><span class="text-slate-400">${i + 1}.</span> ${esc(r.text)}</div>
       <div class="text-sm font-bold mt-1 ${r.isCorrect ? 'text-emerald-700' : 'text-rose-700'}">${admin ? 'Submitted' : 'Your answer'}: ${r.given ? esc(r.given) : '<i>no answer</i>'}</div>
       ${r.isCorrect ? '' : `<div class="text-sm font-bold text-emerald-700">Correct answer: ${esc(r.correct)}</div>`}
-      ${admin && r.isCorrect ? `<div class="text-xs font-bold text-slate-400">Correct: ${esc(r.correct)}</div>` : ''}</div>
-      <span class="badge ${r.isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'} h-fit">${fmtNum(r.earned)}/${fmtNum(r.marks)}</span></div></div>`).join('');
+      ${admin && r.isCorrect ? `<div class="text-xs font-bold text-slate-400">Correct: ${esc(r.correct)}</div>` : ''}
+      ${r.manual ? `<div class="text-xs font-extrabold text-indigo-600 mt-1">✏️ Marked by parent${admin ? ` (auto-grade gave ${fmtNum(Number(r.origEarned) || 0)})` : ''}</div>` : ''}</div>
+      <span class="badge ${r.isCorrect ? 'bg-emerald-100 text-emerald-700' : partial ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'} h-fit">${fmtNum(r.earned)}/${fmtNum(r.marks)}</span></div></div>`;
+  }).join('');
 }
 
 /* ============================ ADMIN: SETTINGS ============================ */
@@ -914,6 +953,7 @@ function resultView() {
       <div class="text-7xl mb-2">${emoji}</div><div class="text-5xl sm:text-6xl font-black">${fmtNum(a.score)} / ${fmtNum(a.total)}</div>
       <div class="text-3xl font-black mt-1">${p}%!</div><p class="font-extrabold text-lg mt-3 text-white/95">${msg}</p>
       <div class="text-xs font-bold text-white/80 mt-3">⏱ ${fmtDur(a.timeTaken)}</div></div>
+    ${a.note ? `<div class="rounded-2xl bg-indigo-50 text-indigo-800 font-bold p-4 mb-4">💬 From your parent: ${esc(a.note)}</div>` : ''}
     <h3 class="font-black text-xl mb-3">${wrong ? `Let's review — ${wrong} to learn from 📖` : 'You got every question right! 🎯'}</h3>
     ${reviewList(a, false)}
     <button class="btn btn-primary w-full mt-4 !py-4 text-lg" onclick="S.view='home';render(true)">🏠 Back to my quizzes</button></div>`;
