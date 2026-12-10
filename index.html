@@ -811,7 +811,14 @@ function reviewList(a, admin) {
 
 /* ============================ ADMIN: SETTINGS ============================ */
 function settingsTab() {
-  return `<div class="card mb-4"><div class="flex items-center gap-3"><div class="flex-1"><h3 class="font-black text-lg">⚖️ Kids can see comparisons</h3>
+  return `<div class="card mb-4"><div class="flex items-center gap-3 mb-2"><div class="flex-1"><h3 class="font-black text-lg">📧 Email me when a quiz is finished</h3>
+    <p class="text-sm font-semibold text-slate-500">Get an email with the child's name, score, time and the questions they got wrong.</p></div>
+    <div class="switch ${S.settings.notifyOn !== false ? 'on' : ''} cursor-pointer" onclick="A.toggleNotify()"></div></div>
+    <label class="lbl">Your email(s) <span class="font-semibold text-slate-400">(separate several with commas)</span></label>
+    <input id="nf-emails" type="text" inputmode="email" autocomplete="email" class="inp" placeholder="you@example.com" value="${esc(S.settings.notifyEmails || '')}">
+    <div class="flex gap-2 mt-3"><button class="btn btn-primary flex-1" onclick="A.saveNotify()">Save</button><button id="nf-test" class="btn btn-soft flex-1" onclick="A.testNotify()">📨 Send test</button></div>
+    <p class="text-xs font-bold text-slate-400 mt-2">Sent from the child's phone the moment they submit, so it needs internet at that time. Uses the free FormSubmit.co service; confirm the activation email once.</p></div>
+  <div class="card mb-4"><div class="flex items-center gap-3"><div class="flex-1"><h3 class="font-black text-lg">⚖️ Kids can see comparisons</h3>
     <p class="text-sm font-semibold text-slate-500">When on, a child who finished a quiz can see the final score, percentage and time of the other children on the same quiz (summary only, never question-by-question answers). Turn off to keep results private.</p></div>
     <div class="switch ${kidCompareOn() ? 'on' : ''} cursor-pointer" onclick="A.toggleKidCompare()"></div></div></div>
   <div class="card mb-4"><h3 class="font-black text-lg mb-1">🔗 Setup / Export Link</h3>
@@ -980,12 +987,55 @@ A.askSubmit = () => {
     ${un ? `<p class="font-bold text-amber-600 mb-3">You haven't answered ${un} question${un > 1 ? 's' : ''} yet.</p>` : '<p class="font-semibold text-slate-500 mb-3">You can\'t change them after this.</p>'}
     <div class="flex gap-3"><button class="btn btn-soft flex-1" onclick="A.closeModal()">Keep going</button><button class="btn btn-green flex-1" onclick="A.submit()">Yes, submit! 🚀</button></div></div>`);
 };
+/* ---- Email notification to parent (via FormSubmit.co; no account needed) ---- */
+const notifyList = () => String(S.settings.notifyEmails || '').split(/[,;\s]+/).map(x => x.trim()).filter(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+const notifyOn = () => S.settings.notifyOn !== false && notifyList().length > 0;
+async function sendMail(subject, fields) {
+  const to = notifyList(); if (!to.length) throw new Error('no email');
+  const body = { _subject: subject, _template: 'table', _captcha: 'false', ...fields };
+  if (to.length > 1) body._cc = to.slice(1).join(',');
+  const r = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(to[0]), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.success === 'false' || j.success === false) throw new Error(j.message || 'send failed');
+  return j;
+}
+function notifyDone(a, quiz) {
+  if (!notifyOn()) return;
+  const wrong = a.answers.filter(r => !r.isCorrect).slice(0, 10).map((r, i) => `${r.text.slice(0, 70)} → answered "${r.given || 'blank'}", correct "${r.correct}"`).join('  |  ');
+  sendMail(`✅ ${kidName(a.kidId)} finished "${a.quizTitle}" — ${fmtNum(a.score)}/${fmtNum(a.total)} (${a.percent}%)`, {
+    Child: kidName(a.kidId), Quiz: a.quizTitle, Score: `${fmtNum(a.score)} / ${fmtNum(a.total)} (${a.percent}%)`, 'Time taken': fmtDur(a.timeTaken),
+    Finished: fmtTime(a.completedAt), 'Needs review': wrong || 'Nothing — all correct! 🎉', 'Open dashboard': location.href.split('?')[0].split('#')[0]
+  }).catch(e => console.warn('Email notification failed', e));
+}
+A.saveNotify = async () => {
+  const raw = $('#nf-emails').value.trim(), bad = raw.split(/[,;\s]+/).filter(Boolean).filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (bad.length) return toast('Check this email: ' + bad[0], true);
+  try { await setDoc(doc(db, 'settings', 'main'), { notifyEmails: raw }, { merge: true }); toast(raw ? 'Email saved ✔ — now send a test' : 'Email removed'); } catch (e) { fail(e); }
+};
+A.toggleNotify = async () => {
+  const on = !(S.settings.notifyOn !== false);
+  try { await setDoc(doc(db, 'settings', 'main'), { notifyOn: on }, { merge: true }); toast(on ? 'Email alerts on' : 'Email alerts off'); } catch (e) { fail(e); }
+};
+A.testNotify = async () => {
+  const el = $('#nf-emails'); if (el && el.value.trim() !== String(S.settings.notifyEmails || '').trim()) await A.saveNotify();
+  if (!notifyList().length) return toast('Enter an email first', true);
+  const btn = $('#nf-test'); if (btn) btn.disabled = true;
+  try {
+    const j = await sendMail('Family Quiz Time — test email', { Message: 'This is a test. If you can read this, quiz alerts will reach you.' });
+    openModal(`<div class="text-center"><div class="text-5xl mb-2">📬</div><h3 class="text-xl font-black mb-2">Test sent</h3>
+      <p class="text-sm font-semibold text-slate-600 mb-2">${esc(j.message || 'Check your inbox.')}</p>
+      <p class="text-sm font-bold text-amber-700 bg-amber-50 rounded-2xl p-3 mb-4">First time only: FormSubmit emails you an <b>"Activate"</b> link. Open it and tap the activate button. Check Spam / Promotions too. After that, alerts arrive automatically.</p>
+      <button class="btn btn-primary w-full" onclick="A.closeModal()">OK</button></div>`);
+  } catch (e) { toast('Could not send — check your internet and email address', true); }
+  if (btn) btn.disabled = false;
+};
 A.submit = async () => {
   A.closeModal();
   const t = S.take, quiz = getQuiz(t.quizId), g = gradeQuiz(quiz, t.answers), now = Date.now();
   const data = { quizId: quiz.id, kidId: S.user, quizTitle: quiz.title, status: 'completed', startedAt: t.startedAt, completedAt: now, timeTaken: now - t.startedAt, score: g.score, total: g.total, percent: g.percent, answers: g.rows };
   S.attempts[t.id] = { id: t.id, ...data };
   try { localStorage.removeItem('fq_draft_' + t.id); await setDoc(doc(db, 'attempts', t.id), data); } catch (e) { toast('Saved on screen, but couldn\'t sync — check internet', true); }
+  notifyDone(data, quiz);
   S.attemptId = t.id; S.take = null; S.view = 'result'; render(true); window.scrollTo(0, 0);
   if (g.percent >= 70) confetti();
 };
